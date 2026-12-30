@@ -42,7 +42,7 @@ enum LocalBuild {
             jobID: jobID, scanName: name ?? source.lastPathComponent, mode: ScanMode.object.rawValue,
             detail: detail, fileCount: count, totalBytes: 0
         )
-        let builder = PhotogrammetryBuilder { blender }
+        let builder = PhotogrammetryBuilder(forPhone: false) { blender }
         let model = try await builder.build(job: job, folder: folder, progress: progress)
         let outcome = builder.takeSceneOutcome(for: model)
         return Output(folder: folder, model: model, scene: outcome.scene, sceneError: outcome.problem)

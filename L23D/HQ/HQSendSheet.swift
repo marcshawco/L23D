@@ -178,7 +178,7 @@ struct HQSendSheet: View {
                 case .done:
                     Label("HQ model ready", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
                     if transfer.isPhoneCopy {
-                        Text("This is a lighter copy with 4K textures, so it runs well on your iPhone. The full model is on \(selectedMac?.name ?? "your Mac"), in L23D HQ.")
+                        Text("This is a lighter copy, so it runs well on your iPhone. The full model is on \(selectedMac?.name ?? "your Mac"), in L23D HQ.")
                             .font(.footnote)
                             .foregroundStyle(.secondary)
                     }

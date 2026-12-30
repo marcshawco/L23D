@@ -219,7 +219,7 @@ struct ScanDetailView: View {
             if scan.status == .ready {
                 DetailRow(title: "Model", value: scan.hqDetail.map { "HQ · \($0.title) (built on Mac)" } ?? "Phone (reduced detail)")
                 if scan.isPhoneCopy == true {
-                    DetailRow(title: "Textures", value: "4K copy (full size on your Mac)")
+                    DetailRow(title: "Version", value: "Lighter copy (full model on your Mac)")
                 }
             }
             if let size = scan.size {

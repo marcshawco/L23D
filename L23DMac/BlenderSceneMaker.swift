@@ -87,6 +87,17 @@ enum BlenderSceneMaker {
         )
     }
 
+    /// Finds the light in a model and stores it inside, without making a scene.
+    static func addLightMap(to model: URL, in directory: URL, blender: URL, script: URL) async throws {
+        let lightMap = directory.appending(path: "light-phone.png")
+        defer { try? FileManager.default.removeItem(at: lightMap) }
+        _ = try await run(blender, arguments: [
+            "-b", "--factory-startup", "--python", script.path(percentEncoded: false), "--",
+            "--model", model.path(percentEncoded: false), "--light-map", lightMap.path(percentEncoded: false),
+        ])
+        try LightMap.embed(Data(contentsOf: lightMap), in: model)
+    }
+
     /// Runs a process and returns its combined output. Stops it after `timeLimit`.
     static func run(_ executable: URL, arguments: [String], timeLimit: TimeInterval = timeLimit) async throws -> String {
         try await withCheckedThrowingContinuation { continuation in

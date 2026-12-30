@@ -703,6 +703,9 @@ def main():
         delight = remove_baked_light(meshes, min(max(args.delight, 0), 1), light_map=args.light_map)
     except Exception as error:  # a scene with the scan's own lighting beats no scene
         delight = {"error": str(error)}
+    if args.light_map and not args.out and not args.render:  # only the light was asked for
+        print("L23D_RESULT " + json.dumps({"delight": delight}), flush=True)
+        return
 
     displacement = find_displacement(model, os.path.join(os.path.dirname(os.path.abspath(args.out or model)), "textures"))
     displaced = add_displacement(meshes, displacement, radius) if displacement else 0

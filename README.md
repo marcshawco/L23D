@@ -2,7 +2,7 @@
 
 An iPhone app that scans objects and people into textured 3D models you can use in games and 3D editors (Blender, Unity, Godot, Unreal).
 
-**Status:** v0.16.0. All v1 features are built (three scan modes, on-phone building, game export), plus **HQ mode**: build Medium/Full/Raw/Ultra detail models on your Mac over Wi-Fi, and a photoreal Blender scene for each one. **Nothing that uses the camera has been tested on a real iPhone yet** — v1.0.0 will be tagged after that test. See "What works now" below.
+**Status:** v0.17.0. All v1 features are built (three scan modes, on-phone building, game export), plus **HQ mode**: build Medium/Full/Raw/Ultra detail models on your Mac over Wi-Fi, and a photoreal Blender scene for each one. **Nothing that uses the camera has been tested on a real iPhone yet** — v1.0.0 will be tagged after that test. See "What works now" below.
 
 ## HQ mode (build on your Mac)
 
@@ -31,7 +31,7 @@ With Blender installed on the Mac, **L23D HQ makes a ready-to-render `.blend` fo
 
 **Exports get it too.** L23D HQ stores the light it found inside the model (`l23d_light.png` in the .usdz). When you export that model as GLB, OBJ or USDZ on the iPhone, **Remove room lighting** (on by default) divides it out of the color texture. The saved scan keeps its original colors. It needs a model built on a Mac that has Blender; models built on the iPhone don't have the light map. The iPhone gets its model after the Blender step, so it waits a little longer.
 
-**Big models come to the iPhone as a lighter copy.** When a model has textures over 4K (Ultra, and some Raw models), the iPhone gets the same shape with 4K textures, so it can be viewed and exported without running out of memory. The full model and its Blender scene stay on the Mac (**Show in Finder** in the HQ window). For final Blender renders, use the scene on the Mac.
+**Big models come to the iPhone as a lighter copy.** When a model has textures over 4K (Ultra, and some Raw models), the iPhone gets the same shape with 4K textures, so it can be viewed and exported without running out of memory. When a Raw model has over 500,000 triangles or several color textures, the iPhone gets a Full version built from the same photos instead. The full model and its Blender scene stay on the Mac (**Show in Finder** in the HQ window). For final Blender renders, use the scene on the Mac.
 
 **Blender kit export (from the iPhone):** a .zip with `model.glb` and `l23d_scene.py`. Drop the .zip onto the **L23D HQ** window (or use **Make Scene from Model…**): it builds the same photoreal `scene.blend`. This also works with any .usdz or .glb. L23D HQ only takes the model from a kit and runs its own script. Without L23D HQ, use the command below. `l23d_scene.py` is a program, so only run it from a kit you made yourself.
 
@@ -141,6 +141,7 @@ Models are in meters with Y pointing up. GLB files pass the Khronos glTF validat
 | ~~0.14.0~~ | ~~Room lighting removed from GLB, OBJ and USDZ exports~~ (done) |
 | ~~0.15.0~~ | ~~Lighter copy of Ultra models for the iPhone~~ (done) |
 | ~~0.16.0~~ | ~~Privacy and safety fixes: photo cleanup, library repair, no runnable file in the Blender kit~~ (done) |
+| ~~0.17.0~~ | ~~Lighter copy of dense Raw models for the iPhone~~ (done) |
 
 ## How it works
 

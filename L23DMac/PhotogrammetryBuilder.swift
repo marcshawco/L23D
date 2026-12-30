@@ -14,8 +14,11 @@ final class PhotogrammetryBuilder: HQBuilder {
 
     private let findBlender: @Sendable () async -> URL?
     private let outcomes = Outcomes()
+    /// The model goes to an iPhone, so a dense one also needs a stand-in (see `PhoneCopy`).
+    private let forPhone: Bool
 
-    init(findBlender: @escaping @Sendable () async -> URL?) {
+    init(forPhone: Bool = true, findBlender: @escaping @Sendable () async -> URL?) {
+        self.forPhone = forPhone
         self.findBlender = findBlender
     }
 
@@ -60,6 +63,13 @@ final class PhotogrammetryBuilder: HQBuilder {
                 model: model, in: folder.root.appending(path: "Blender"), blender: blender, script: script
             )
             outcomes[model] = SceneOutcome(scene: scene)
+            // The stand-in has its own texture layout, so it needs its own light map.
+            let standIn = PhoneCopy.standIn(for: model)
+            if FileManager.default.fileExists(atPath: standIn.path(percentEncoded: false)) {
+                try? await BlenderSceneMaker.addLightMap(
+                    to: standIn, in: folder.root.appending(path: "Blender"), blender: blender, script: script
+                )
+            }
         } catch {
             outcomes[model] = SceneOutcome(problem: error.localizedDescription)
         }
@@ -74,7 +84,15 @@ final class PhotogrammetryBuilder: HQBuilder {
         try? FileManager.default.removeItem(at: output)
 
         let session = try ReconstructionSetup.makeSession(for: folder, detail: job.detail)
-        try session.process(requests: [.modelFile(url: output, detail: job.detail.photogrammetryDetail)])
+        var requests: [PhotogrammetrySession.Request] = [.modelFile(url: output, detail: job.detail.photogrammetryDetail)]
+        let standIn = PhoneCopy.standIn(for: output)
+        try? FileManager.default.removeItem(at: standIn)
+        if forPhone, job.detail == .raw { requests.append(.modelFile(url: standIn, detail: .full)) }
+        try session.process(requests: requests)
+        /// The stand-in is a bonus: it never moves the progress bar or fails the build.
+        func isMain(_ request: PhotogrammetrySession.Request) -> Bool {
+            if case .modelFile(let url, _, _) = request { url == output } else { false }
+        }
 
         var fraction = 0.0
         var stage = "Starting"
@@ -83,15 +101,15 @@ final class PhotogrammetryBuilder: HQBuilder {
         // The output stream doesn't end by itself; stop at completion.
         outputLoop: for try await item in session.outputs {
             switch item {
-            case .requestProgress(_, let value):
+            case .requestProgress(let request, let value) where isMain(request):
                 fraction = value
                 progress(HQProgress(fraction: fraction, stage: stage))
-            case .requestProgressInfo(_, let info):
+            case .requestProgressInfo(let request, let info) where isMain(request):
                 if let s = info.processingStage {
                     stage = ReconstructionSetup.label(for: s)
                     progress(HQProgress(fraction: fraction, stage: stage))
                 }
-            case .requestError(_, let error):
+            case .requestError(let request, let error) where isMain(request):
                 requestError = error
             case .stitchingIncomplete:
                 isPartial = true
@@ -107,6 +125,7 @@ final class PhotogrammetryBuilder: HQBuilder {
         guard FileManager.default.fileExists(atPath: output.path(percentEncoded: false)) else {
             throw HQErrorMessage(message: "The Mac didn't produce a model. The photos may not overlap enough.")
         }
+        if !PhoneCopy.isDense(output) { try? FileManager.default.removeItem(at: standIn) }
         PartialModel.mark(isPartial, output)
         return output
     }

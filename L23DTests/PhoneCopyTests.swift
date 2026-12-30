@@ -91,6 +91,37 @@ struct PhoneCopyTests {
         #expect(PhoneCopy.existing(for: model) == nil)
     }
 
+    @Test func denseModelIsReplacedByItsStandIn() throws {
+        let raw = try model(side: 256)
+        defer { try? FileManager.default.removeItem(at: raw.deletingLastPathComponent()) }
+        #expect(!PhoneCopy.isDense(raw))
+        #expect(!PhoneCopy.isDense(raw, maxTriangles: 12))
+        #expect(PhoneCopy.isDense(raw, maxTriangles: 11))
+
+        for side in [128, PhoneCopy.maxTextureSide + 64] { // light enough as it is, and still too big
+            var mesh = try SampleModel.meshData()
+            mesh.material.baseColor = TextureData(image: try picture(side, gray: false))
+            try USDZWriter.write(mesh, to: PhoneCopy.standIn(for: raw), name: "StandIn")
+            let made = try PhoneCopy.make(from: raw)
+            let copy = try #require(made)
+            #expect(PhoneCopy.existing(for: raw) == copy)
+            #expect(!FileManager.default.fileExists(atPath: PhoneCopy.standIn(for: raw).path(percentEncoded: false)))
+            #expect(try MeshLoader.load(url: copy).material.baseColor?.width == min(side, PhoneCopy.maxTextureSide))
+        }
+    }
+
+    @Test func severalColorTexturesCountAsDense() throws {
+        let url = FileManager.default.temporaryDirectory.appending(path: "multi-\(UUID().uuidString).usdz")
+        defer { try? FileManager.default.removeItem(at: url) }
+        for (count, isDense) in [(1, false), (2, true)] {
+            var zip = ZipWriter()
+            zip.add(name: "baked_mesh_1.usda", data: Data("#usda 1.0\n".utf8))
+            for i in 0..<count { zip.add(name: "0/baked_mesh_1_tex\(i).png", data: Data([1])) }
+            try zip.finish().write(to: url)
+            #expect(PhoneCopy.isDense(url) == isDense)
+        }
+    }
+
     @Test func lightModelIsSentAsItIs() throws {
         let model = try model(side: 256)
         defer { try? FileManager.default.removeItem(at: model.deletingLastPathComponent()) }
