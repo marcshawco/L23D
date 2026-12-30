@@ -19,3 +19,7 @@ xcuserdata/
 *.p12
 *.mobileprovision
 
+
+# Python
+__pycache__/
+*.pyc

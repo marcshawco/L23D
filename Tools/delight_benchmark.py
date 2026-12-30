@@ -17,6 +17,7 @@ import time
 import bpy
 import numpy as np
 
+sys.dont_write_bytecode = True  # Blender/ is bundled into the apps; keep caches out
 HERE = os.path.dirname(os.path.abspath(__file__))
 spec = importlib.util.spec_from_file_location("l23d_scene", os.path.join(HERE, "..", "Blender", "l23d_scene.py"))
 scene_script = importlib.util.module_from_spec(spec)
