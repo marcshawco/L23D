@@ -211,6 +211,9 @@ struct ScanDetailView: View {
             DetailRow(title: "Status", value: scan.status.label)
             if scan.status == .ready {
                 DetailRow(title: "Model", value: scan.hqDetail.map { "HQ · \($0.title) (built on Mac)" } ?? "Phone (reduced detail)")
+                if scan.isPhoneCopy == true {
+                    DetailRow(title: "Textures", value: "4K copy (full size on your Mac)")
+                }
             }
             if let size = scan.size {
                 DetailRow(title: "Size", value: Format.sizeInCentimeters(size))
@@ -235,6 +238,7 @@ struct ScanDetailView: View {
         let folder = scan.folder
         try? FileManager.default.removeItem(at: folder.hqModelFile)
         scan.hqDetail = nil
+        scan.isPhoneCopy = nil
         if let stats = try? await ModelInspector.stats(for: folder.modelFile) {
             scan.triangleCount = stats.triangleCount
             scan.size = SIMD3(Double(stats.size.x), Double(stats.size.y), Double(stats.size.z))

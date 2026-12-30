@@ -194,22 +194,10 @@ enum ExportService {
 
     /// Shrinks a texture so its longest side is at most `maxSide`. Never enlarges.
     static func downscaled(_ texture: TextureData, maxSide: Int) -> TextureData {
-        let longest = max(texture.width, texture.height)
-        guard longest > maxSide, let image = texture.cgImage() else { return texture }
-        let scale = Double(maxSide) / Double(longest)
-        let width = max(1, Int((Double(texture.width) * scale).rounded()))
-        let height = max(1, Int((Double(texture.height) * scale).rounded()))
-        guard let context = CGContext(
-            data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
-            space: image.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!,
-            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
-        ) else { return texture }
-        context.interpolationQuality = .high
-        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
-        guard let small = context.makeImage() else { return texture }
-        let data = texture.isJPEG ? ImageCoding.jpeg(small) : ImageCoding.png(small)
-        guard let data else { return texture }
-        return TextureData(data: data, width: width, height: height, isJPEG: texture.isJPEG)
+        guard let data = ImageCoding.shrunk(texture.data, maxSide: maxSide), let small = TextureData(encoded: data) else {
+            return texture
+        }
+        return small
     }
 
     /// Letters, digits, spaces, dashes and underscores only.

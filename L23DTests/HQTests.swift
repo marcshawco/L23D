@@ -1,3 +1,4 @@
+import CoreGraphics
 import CryptoKit
 import Foundation
 import Network
@@ -25,6 +26,14 @@ final class FakeBuilder: HQBuilder, @unchecked Sendable {
         try folder.create()
         let output = folder.modelDirectory.appending(path: "model-\(job.detail.rawValue).usdz")
         try SampleModel.write(to: output)
+        if job.detail == .ultra { // 8K-class texture
+            var mesh = try SampleModel.meshData()
+            let side = PhoneCopy.maxTextureSide + 256
+            let context = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
+                                    space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+            mesh.material.baseColor = TextureData(image: context.makeImage()!)
+            try USDZWriter.write(mesh, to: output, name: "Big")
+        }
         progress(HQProgress(fraction: 1, stage: "Done"))
         return output
     }
@@ -78,6 +87,36 @@ struct HQLoopbackTests {
         // The model that came back loads.
         let stats = try await ModelInspector.stats(for: folder.hqModelFile)
         #expect(stats.triangleCount == 12)
+    }
+
+    @Test func ultraModelArrivesAsALighterCopy() async throws {
+        let builder = FakeBuilder()
+        let (server, port, jobs) = try await startServer(builder: builder)
+        defer { server.stop(); try? FileManager.default.removeItem(at: jobs) }
+        let folder = try makeScanFolder()
+        defer { try? FileManager.default.removeItem(at: folder.root.deletingLastPathComponent()) }
+        let endpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!)
+
+        let transfer = HQTransfer()
+        await transfer.run(
+            folder: folder, scanName: "Test", mode: .object, detail: .ultra,
+            endpoint: endpoint, key: testKey, destination: folder.hqModelFile, deviceName: "Test iPhone"
+        )
+        #expect(transfer.phase == .done(folder.hqModelFile))
+        #expect(transfer.isPhoneCopy)
+        let received = try MeshLoader.load(url: folder.hqModelFile)
+        #expect(received.material.baseColor?.width == PhoneCopy.maxTextureSide)
+
+        // The Mac still has the full one, and doesn't confuse the two.
+        let onMac = ScanFolder(root: jobs.appending(path: builder.job!.jobID.uuidString))
+        let full = try #require(HQServer.finishedModel(in: onMac))
+        #expect(full.lastPathComponent == "model-ultra.usdz")
+        #expect(try MeshLoader.load(url: full).material.baseColor?.width == PhoneCopy.maxTextureSide + 256)
+
+        // Asking again gives the lighter copy too.
+        let again = HQTransfer()
+        await again.fetch(jobID: builder.job!.jobID, endpoint: endpoint, key: testKey, destination: folder.hqModelFile, deviceName: "Test iPhone")
+        #expect(again.isPhoneCopy)
     }
 
     @Test func unpairedDeviceCannotConnect() async throws {

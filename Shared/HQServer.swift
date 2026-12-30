@@ -284,6 +284,10 @@ final class HQServer: @unchecked Sendable {
                     latest.value = progress
                     onEvent(.jobBuilding(job, progress))
                 }
+                Self.makePhoneCopy(of: model) { progress in
+                    latest.value = progress
+                    onEvent(.jobBuilding(job, progress))
+                }
                 onEvent(.jobFinished(job, model: model))
                 return model
             } catch {
@@ -312,6 +316,12 @@ final class HQServer: @unchecked Sendable {
                 message: "This Mac doesn't have that build anymore (it may have been stopped). Send the photos again."
             ))
         }
+    }
+
+    /// If the copy can't be made, the iPhone gets the full model.
+    private static func makePhoneCopy(of model: URL, progress: (HQProgress) -> Void) {
+        progress(HQProgress(fraction: 1, stage: PhoneCopy.stage))
+        _ = try? PhoneCopy.make(from: model)
     }
 
     /// Newest built model in a job folder, if any.
@@ -355,9 +365,11 @@ final class HQServer: @unchecked Sendable {
     }
 
     private func sendResult(_ model: URL, on connection: HQConnection) async throws {
-        let size = (try? model.resourceValues(forKeys: [.fileSizeKey]).fileSize).flatMap { $0 } ?? 0
-        try await connection.send(.resultHeader, json: HQResultHeader(size: Int64(size)))
-        try await connection.sendFile(.resultData, url: model)
+        let copy = PhoneCopy.existing(for: model)
+        let file = copy ?? model
+        let size = (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize).flatMap { $0 } ?? 0
+        try await connection.send(.resultHeader, json: HQResultHeader(size: Int64(size), isPhoneCopy: copy != nil))
+        try await connection.sendFile(.resultData, url: file)
     }
 }
 

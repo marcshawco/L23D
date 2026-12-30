@@ -98,7 +98,9 @@ struct ExportSheet: View {
                 } header: {
                     Text("Textures")
                 } footer: {
-                    Text("Smaller textures load faster in games and make the file smaller.")
+                    Text(scan.isPhoneCopy == true
+                         ? "This model has 4K textures. For the full-size ones, use the model or Blender scene in L23D HQ on your Mac."
+                         : "Smaller textures load faster in games and make the file smaller.")
                 }
 
                 Section {

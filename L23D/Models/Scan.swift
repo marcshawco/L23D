@@ -19,6 +19,8 @@ final class Scan {
     var failureMessage: String?
     /// Set when a high-detail model from the Mac is in use (HQDetail raw value).
     var hqDetailRaw: String?
+    /// The Mac model here is a lighter copy (4K textures); the full one is on the Mac.
+    var isPhoneCopy: Bool?
 
     init(name: String, mode: ScanMode, id: UUID = UUID(), createdAt: Date = .now) {
         self.id = id

@@ -74,7 +74,7 @@ enum HQDetail: String, Codable, CaseIterable, Identifiable, Sendable {
         case .medium: "A step up from the phone. Quick to build, small files."
         case .full: "High detail with 4K-class textures. Best for most games and renders."
         case .raw: "Every detail the photos hold. Huge files (millions of triangles) — for film, close-ups, or 3D printing."
-        case .ultra: "Made for photoreal Blender renders: a dense mesh, 8K lossless textures, plus a displacement map for fine surface relief. Big files."
+        case .ultra: "Made for photoreal Blender renders: a dense mesh, 8K lossless textures, plus a displacement map for fine surface relief. The full model stays on your Mac; your iPhone gets a lighter copy with 4K textures."
         }
     }
 
@@ -158,6 +158,8 @@ struct HQProgress: Codable, Sendable, Equatable {
 
 struct HQResultHeader: Codable, Sendable {
     var size: Int64
+    /// True when this is the lighter copy and the full model stays on the Mac (see `PhoneCopy`).
+    var isPhoneCopy: Bool?
 }
 
 struct HQEmpty: Codable, Sendable {}

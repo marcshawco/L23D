@@ -133,6 +133,47 @@ enum ImageCoding {
         encode(image, type: .jpeg, options: [kCGImageDestinationLossyCompressionQuality: quality])
     }
 
+    /// Encoded picture → the same kind of file with its longest side at most `maxSide`.
+    /// Returns nil if it is already small enough, or can't be shrunk.
+    static func shrunk(_ data: Data, maxSide: Int) -> Data? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil),
+              let type = CGImageSourceGetType(source).flatMap({ UTType($0 as String) }),
+              let image = CGImageSourceCreateImageAtIndex(source, 0, nil),
+              max(image.width, image.height) > maxSide,
+              let small = scaled(image, maxSide: maxSide) else { return nil }
+        return encode(small, type: type, options: type == .jpeg ? [kCGImageDestinationLossyCompressionQuality: 0.9] : [:])
+    }
+
+    /// Shrinks a picture, keeping its color space, bit depth and gray/color kind: many textures
+    /// hold numbers, not colors.
+    static func scaled(_ image: CGImage, maxSide: Int) -> CGImage? {
+        let scale = Double(maxSide) / Double(max(image.width, image.height))
+        guard scale < 1 else { return image }
+        let width = max(1, Int((Double(image.width) * scale).rounded()))
+        let height = max(1, Int((Double(image.height) * scale).rounded()))
+
+        let hasAlpha = ![.none, .noneSkipFirst, .noneSkipLast].contains(image.alphaInfo)
+        var space = image.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!
+        // Drawing needs plain gray or RGB (and gray can't have transparency).
+        if space.model != .rgb, space.model != .monochrome || hasAlpha { space = CGColorSpace(name: CGColorSpace.sRGB)! }
+        let isGray = space.model == .monochrome
+
+        let isFloat = image.bitmapInfo.contains(.floatComponents)
+        let bits = isFloat ? 32 : image.bitsPerComponent > 8 ? 16 : 8
+        var info = (isGray ? CGImageAlphaInfo.none : hasAlpha ? .premultipliedLast : .noneSkipLast).rawValue
+        if isFloat {
+            info |= CGBitmapInfo.floatComponents.rawValue | CGBitmapInfo.byteOrder32Little.rawValue
+        } else if bits == 16 {
+            info |= CGBitmapInfo.byteOrder16Little.rawValue
+        }
+        guard let context = CGContext(
+            data: nil, width: width, height: height, bitsPerComponent: bits, bytesPerRow: 0, space: space, bitmapInfo: info
+        ) else { return nil }
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        return context.makeImage()
+    }
+
     private static func encode(_ image: CGImage, type: UTType, options: [CFString: Any]) -> Data? {
         let output = NSMutableData()
         guard let destination = CGImageDestinationCreateWithData(output, type.identifier as CFString, 1, nil) else {

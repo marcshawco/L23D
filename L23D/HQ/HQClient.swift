@@ -135,6 +135,8 @@ final class HQTransfer {
     private(set) var sentJobID: UUID?
     /// The Mac refused our key (it was unpaired, or this isn't the Mac we paired with).
     private(set) var needsPairing = false
+    /// The model that arrived is the lighter copy; the full one is on the Mac.
+    private(set) var isPhoneCopy = false
     @ObservationIgnored private var connection: HQConnection?
 
     /// Runs the whole round trip. On success the model is at `destination`.
@@ -269,6 +271,7 @@ final class HQTransfer {
                     try FileManager.default.removeItem(at: destination)
                 }
                 try FileManager.default.moveItem(at: temporary, to: destination)
+                isPhoneCopy = header.isPhoneCopy ?? false
                 phase = .done(destination)
                 return
             default:

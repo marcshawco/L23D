@@ -175,6 +175,11 @@ struct HQSendSheet: View {
                     ProgressView(value: fraction)
                 case .done:
                     Label("HQ model ready", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                    if transfer.isPhoneCopy {
+                        Text("This is a lighter copy with 4K textures, so it runs well on your iPhone. The full model is on \(selectedMac?.name ?? "your Mac"), in L23D HQ.")
+                            .font(.footnote)
+                            .foregroundStyle(.secondary)
+                    }
                     Button("Done") { dismiss() }
                         .buttonStyle(.borderedProminent)
                 default:
@@ -264,6 +269,7 @@ struct HQSendSheet: View {
     private func adoptHQModel() async {
         let folder = scan.folder
         scan.hqDetail = detail
+        scan.isPhoneCopy = transfer.isPhoneCopy
         if let stats = try? await ModelInspector.stats(for: folder.hqModelFile) {
             scan.triangleCount = stats.triangleCount
             scan.size = SIMD3(Double(stats.size.x), Double(stats.size.y), Double(stats.size.z))
