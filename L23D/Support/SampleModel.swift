@@ -14,6 +14,8 @@ enum SampleModel {
         try folder.create()
         try write(to: folder.modelFile)
 
+        scanReport.save(to: folder)
+
         let stats = try await ModelInspector.stats(for: folder.modelFile)
         await ModelInspector.writeThumbnail(for: folder.modelFile, to: folder.thumbnail)
 
@@ -23,6 +25,18 @@ enum SampleModel {
         context.insert(scan)
         try context.save()
         return scan
+    }
+
+    /// A made-up scan check with a missed side, blurry photos and low light.
+    nonisolated static var scanReport: ScanReport {
+        let sharp = PhotoStats(blur: 0.2, detail: 0.04, blownOut: 0)
+        let blurry = PhotoStats(blur: 0.8, detail: 0.04, blownOut: 0)
+        return ScanReport(
+            photos: Array(repeating: sharp, count: 32) + Array(repeating: blurry, count: 9), light: .low,
+            coverage: CoverageCheck.object(
+                angles: (0..<24).map { Double($0) * 10 }, heights: [], photoCount: 41, lapDone: false, flipped: false
+            )
+        )
     }
 
     nonisolated static func meshData() throws -> MeshData {

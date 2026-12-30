@@ -67,6 +67,10 @@ private struct ObjectCaptureContent: View {
     @State private var showPassSheet = false
     @State private var confirmCancel = false
     @State private var didFinish = false
+    @State private var showReview = false
+    @State private var finishAfterReview = false
+    @State private var orbit = OrbitTracker()
+    @State private var inspector = PhotoInspector()
 
     var body: some View {
         ZStack {
@@ -79,7 +83,7 @@ private struct ObjectCaptureContent: View {
             case .finishing:
                 ProgressView("Saving photos…").tint(.white).foregroundStyle(.white)
             case .completed:
-                ProgressView("Done").tint(.white).foregroundStyle(.white)
+                ProgressView("Checking photos…").tint(.white).foregroundStyle(.white)
             case .failed(let error):
                 CaptureErrorView(message: Self.describe(error)) { finish(.cancelled) }
             @unknown default:
@@ -96,19 +100,42 @@ private struct ObjectCaptureContent: View {
             }
         }
         .onChange(of: session.userCompletedScanPass) { _, completed in
-            if completed { showPassSheet = true }
+            guard completed else { return }
+            orbit.lapFinished()
+            if !showReview { showPassSheet = true }
         }
         .onChange(of: session.state) { _, state in
-            if case .completed = state {
-                finish(.completed(imageCount: folder.imageCount))
+            switch state {
+            case .capturing:
+                orbit.start()
+            case .completed:
+                orbit.stop()
+                Task {
+                    await checkScan().save(to: folder)
+                    finish(.completed(imageCount: folder.imageCount))
+                }
+            default: break
+            }
+        }
+        .onChange(of: session.numberOfShotsTaken) { old, new in
+            if new > old { orbit.recordShot(light: session.feedback.light) }
+        }
+        .onDisappear { orbit.stop() }
+        .sheet(isPresented: $showReview, onDismiss: reviewClosed) {
+            ScanReviewSheet(check: checkScan) {
+                showReview = false
+            } onFinish: {
+                finishAfterReview = true
+                showReview = false
             }
         }
         .sheet(isPresented: $showPassSheet) {
-            ScanPassSheet(session: session, passNumber: passNumber) { choice in
+            ScanPassSheet(session: session, passNumber: passNumber, check: checkScan) { choice in
                 showPassSheet = false
                 switch choice {
                 case .flip:
                     passNumber += 1
+                    orbit.objectFlipped()
                     session.beginNewScanPassAfterFlip()
                 case .newHeight:
                     passNumber += 1
@@ -189,7 +216,11 @@ private struct ObjectCaptureContent: View {
                     Button("Start Capture") { session.startCapturing() }
                         .buttonStyle(.borderedProminent)
                 case .capturing:
-                    Button("Finish") { session.finish() }
+                    Button("Finish") {
+                        // Look for problems while they can still be fixed.
+                        session.pause()
+                        showReview = true
+                    }
                         .buttonStyle(.borderedProminent)
                         .disabled(session.numberOfShotsTaken < 10)
                 default:
@@ -210,6 +241,21 @@ private struct ObjectCaptureContent: View {
             "Pass \(passNumber): walk slowly around the object. Keep it in view."
         default:
             ""
+        }
+    }
+
+    private func checkScan() async -> ScanReport {
+        let photos = await inspector.check(folder.images)
+        return ScanReport(photos: photos, light: orbit.light, coverage: orbit.issues(photoCount: session.numberOfShotsTaken))
+    }
+
+    private func reviewClosed() {
+        if finishAfterReview {
+            session.finish()
+        } else {
+            session.resume()
+            // A lap that finished while the review was open still gets its own sheet.
+            if session.userCompletedScanPass { showPassSheet = true }
         }
     }
 
@@ -246,20 +292,29 @@ private struct ScanPassSheet: View {
 
     let session: ObjectCaptureSession
     let passNumber: Int
+    let check: () async -> ScanReport
     let onChoose: (Choice) -> Void
+
+    @State private var report: ScanReport?
 
     var body: some View {
         NavigationStack {
-            VStack(spacing: 16) {
+            ScrollView { VStack(spacing: 16) {
                 ObjectCapturePointCloudView(session: session)
                     .frame(maxWidth: .infinity)
-                    .frame(height: 260)
+                    .frame(height: 220)
                     .clipShape(RoundedRectangle(cornerRadius: 16))
 
                 Text("This is what has been captured so far. For the best model, do 3 laps: low, middle, and high — or flip the object to get its bottom.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
+
+                if let report {
+                    ScanReportView(report: report)
+                } else {
+                    ProgressView("Checking photos…")
+                }
 
                 VStack(spacing: 10) {
                     Button {
@@ -288,8 +343,8 @@ private struct ScanPassSheet: View {
                     .buttonStyle(.borderedProminent)
                 }
                 .controlSize(.large)
-            }
-            .padding()
+            }.padding() }
+            .task { report = await check() }
             .navigationTitle("Lap \(passNumber) done")
             .navigationBarTitleDisplayMode(.inline)
         }
@@ -326,6 +381,10 @@ private extension ObjectCaptureSession.CaptureState {
 }
 
 extension Set where Element == ObjectCaptureSession.Feedback {
+    var light: LightLevel {
+        contains(.environmentTooDark) ? .dark : (contains(.environmentLowLight) ? .low : .good)
+    }
+
     /// The most useful single hint to show, in plain words.
     var firstMessage: String? {
         // Order matters: show the most important problem first.

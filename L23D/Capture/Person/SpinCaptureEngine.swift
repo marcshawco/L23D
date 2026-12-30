@@ -23,6 +23,10 @@ final class SpinCaptureModel {
     var progress = 0.0
     var plan = SpinPlan()
     var passesDone = 0
+    /// Live light reading while setting up.
+    var light = LightLevel.good
+    /// What the check found after the latest spin. Nil while checking.
+    var report: ScanReport?
 
     static let minimumShots = 20
 }
@@ -49,9 +53,13 @@ final class SpinCaptureEngine: NSObject, AVCapturePhotoCaptureDelegate, @uncheck
     private var passStart = Date()
     private var plan = SpinPlan()
     private var pass = 1
+    private var lightTimer: DispatchSourceTimer?
+    private var light = LightLevel.good
 
     // workQueue only
     private let store: PersonFrameStore
+    private var skippedBlurry = 0
+    private let inspector = PhotoInspector()
 
     /// Limits how many full-size photos wait in memory at once (each is ~48 MB).
     private static let maxBacklog = 2
@@ -73,6 +81,7 @@ final class SpinCaptureEngine: NSObject, AVCapturePhotoCaptureDelegate, @uncheck
             do {
                 try configure()
                 captureSession.startRunning()
+                watchLight()
                 Task { @MainActor [model] in model.phase = .setup }
             } catch {
                 let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
@@ -86,7 +95,12 @@ final class SpinCaptureEngine: NSObject, AVCapturePhotoCaptureDelegate, @uncheck
         sessionQueue.async { [self] in
             self.pass = pass
             self.plan = plan
-            if pass == 1 { lockCameraSettings() }
+            if pass == 1 {
+                // Exposure locks now, so the last light reading is the one that counts.
+                lightTimer?.cancel()
+                lightTimer = nil
+                lockCameraSettings()
+            }
             passStart = Date()
             let timer = DispatchSource.makeTimerSource(queue: sessionQueue)
             timer.schedule(deadline: .now(), repeating: plan.shotInterval)
@@ -102,6 +116,21 @@ final class SpinCaptureEngine: NSObject, AVCapturePhotoCaptureDelegate, @uncheck
             timer?.cancel()
             timer = nil
         }
+    }
+
+    /// Checks the saved photos: missed parts of the turn, blur, and light.
+    func report() async -> ScanReport {
+        let light = await withCheckedContinuation { done in
+            sessionQueue.async { [self] in done.resume(returning: self.light) }
+        }
+        let (cells, skipped) = await withCheckedContinuation { done in
+            workQueue.async { [self] in
+                let cells = store.manifest.frames.map { CoverageTracker.Cell(ring: $0.ring, slice: $0.slice) }
+                done.resume(returning: (cells, skippedBlurry))
+            }
+        }
+        let photos = await inspector.check(store.folder.images)
+        return ScanReport(photos: photos, skippedBlurry: skipped, light: light, coverage: CoverageCheck.spin(cells))
     }
 
     /// Ends the scan and writes the frame list. The model moves to `.done(count)`.
@@ -131,6 +160,8 @@ final class SpinCaptureEngine: NSObject, AVCapturePhotoCaptureDelegate, @uncheck
         sessionQueue.async { [self] in
             timer?.cancel()
             timer = nil
+            lightTimer?.cancel()
+            lightTimer = nil
             unlockCameraSettings()
             if captureSession.isRunning { captureSession.stopRunning() }
         }
@@ -178,6 +209,20 @@ final class SpinCaptureEngine: NSObject, AVCapturePhotoCaptureDelegate, @uncheck
         return d.width * d.height
     }
 
+    /// Reads the light twice a second until the first spin starts.
+    private func watchLight() {
+        let timer = DispatchSource.makeTimerSource(queue: sessionQueue)
+        timer.schedule(deadline: .now() + 1, repeating: 0.5) // the exposure needs a moment to settle
+        timer.setEventHandler { [weak self] in
+            guard let self, let device else { return }
+            let reading = LightLevel(camera: device)
+            light = reading
+            Task { @MainActor [model] in model.light = reading }
+        }
+        timer.resume()
+        lightTimer = timer
+    }
+
     // MARK: - Shooting (sessionQueue)
 
     private func shoot() {
@@ -216,7 +261,10 @@ final class SpinCaptureEngine: NSObject, AVCapturePhotoCaptureDelegate, @uncheck
 
         workQueue.async { [self] in
             defer { lock.withLock { pendingWork -= 1 } }
-            guard FrameQuality.sharpness(of: image.value) >= FrameQuality.sharpnessThreshold else { return }
+            guard FrameQuality.sharpness(of: image.value) >= FrameQuality.sharpnessThreshold else {
+                skippedBlurry += 1
+                return
+            }
             let distance = depth.flatMap { PersonMasker.centerDepth($0) }
             let mask = try? PersonMasker.mask(for: image.value, depth: depth, subjectDistance: distance)
             if let mask, mask.coverage < 0.01 { return } // nobody in the chair

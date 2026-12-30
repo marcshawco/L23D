@@ -12,6 +12,8 @@ struct HelperCaptureView: View {
     @State private var engine: HelperCaptureEngine?
     @State private var confirmCancel = false
     @State private var didFinish = false
+    @State private var showReview = false
+    @State private var finishAfterReview = false
 
     var body: some View {
         ZStack {
@@ -41,7 +43,22 @@ struct HelperCaptureView: View {
             if count < HelperCaptureModel.minimumShots / 2 {
                 model.phase = .failed("Only \(count) usable photos were saved. Try again with more light, and walk slowly all the way around.")
             } else {
-                finish(.completed(imageCount: count))
+                Task {
+                    await engine?.report().save(to: folder)
+                    finish(.completed(imageCount: count))
+                }
+            }
+        }
+        .sheet(isPresented: $showReview) {
+            if finishAfterReview { engine?.finish() } else { engine?.resume() }
+        } content: {
+            if let engine {
+                ScanReviewSheet(check: engine.review) {
+                    showReview = false
+                } onFinish: {
+                    finishAfterReview = true
+                    showReview = false
+                }
             }
         }
         .confirmationDialog("Discard this scan?", isPresented: $confirmCancel, titleVisibility: .visible) {
@@ -108,7 +125,7 @@ struct HelperCaptureView: View {
                         .buttonStyle(.borderedProminent)
                         .disabled(!model.canStart)
                 case .capturing:
-                    Button("Finish") { engine?.finish() }
+                    Button("Finish") { showReview = true }
                         .buttonStyle(.borderedProminent)
                         .disabled(model.shots < HelperCaptureModel.minimumShots)
                 default:

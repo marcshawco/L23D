@@ -10,6 +10,7 @@ struct TipsView: View {
                 Section {
                     tip("sun.max", "Even, bright light. No harsh shadows or direct sun.")
                     tip("figure.walk", "Move slowly. The app skips blurry photos.")
+                    tip("checklist", "Before it builds, the app checks for blur, missed angles and poor light, so you can fix them on the spot.")
                     tip("iphone.gen3", "Keep the whole subject in view the entire time.")
                     tip("thermometer.medium", "If your iPhone gets hot, let it cool. Heat slows building down.")
                 } header: {

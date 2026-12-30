@@ -2,7 +2,7 @@
 
 An iPhone app that scans objects and people into textured 3D models you can use in games and 3D editors (Blender, Unity, Godot, Unreal).
 
-**Status:** v0.12.0. All v1 features are built (three scan modes, on-phone building, game export), plus **HQ mode**: build Medium/Full/Raw/Ultra detail models on your Mac over Wi-Fi, and a photoreal Blender scene for each one. **Nothing that uses the camera has been tested on a real iPhone yet** — v1.0.0 will be tagged after that test. See "What works now" below.
+**Status:** v0.13.0. All v1 features are built (three scan modes, on-phone building, game export), plus **HQ mode**: build Medium/Full/Raw/Ultra detail models on your Mac over Wi-Fi, and a photoreal Blender scene for each one. **Nothing that uses the camera has been tested on a real iPhone yet** — v1.0.0 will be tagged after that test. See "What works now" below.
 
 ## HQ mode (build on your Mac)
 
@@ -63,6 +63,13 @@ xcodebuild build -project L23D.xcodeproj -scheme L23D -destination 'generic/plat
 - **Object scanning** with Apple's guided capture: point at the object, fit the box, walk around it. After each lap you can flip the object, scan from another height, or finish.
 - **Person scanning (helper mode):** the person stands still; a helper aims at their chest, taps Start, and walks around them. Photos are taken automatically when the phone reaches a new spot and is steady and sharp. A 3-ring map shows what's covered (inner = low, middle = chest height, outer = high). Each photo gets a person cutout (Apple Vision + LiDAR depth) so the room is ignored.
 - **Person scanning (spin chair, solo):** put the phone on a tripod at chest height, 1–1.5 m from a swivel chair. Tap Start, sit down during the 5-second countdown, and turn slowly when the voice says so (20, 30 or 45 s per turn). A photo with LiDAR depth is taken every 0.4 s. Optional second spin with the phone raised to catch the top of the head.
+- **Scan check (early warnings):** problems show up while you can still fix them.
+  - **Poor light:** a warning before you start (person modes) and while scanning (objects).
+  - **Missed angles:** tap Finish and the app says which side has no photos ("the far side from where you started"), or that the low or high lap is missing.
+  - **Blur:** blurry photos are counted. In helper mode, a blurry spot is photographed again by itself.
+  - Also: very plain or shiny surfaces, pure-white areas, too few photos.
+  - You choose **Keep Scanning** or **Finish Anyway**. With no warnings, it just finishes. After a chair spin the voice tells you to check the phone. The result stays on the scan's page.
+  - Limit: a chair spin is timed, so the app can't tell if you turned less than a full circle.
 - **On-phone model building** with a progress bar, time left, cancel, and retry. Building keeps going if you switch apps (iOS shows its progress). If iOS stops it, or the app closes, tap **Build Model** to pick up where it left off.
 - **Heat and storage warnings:** the app warns when your iPhone is hot or low on space, and blocks new scans when it's too hot.
 - **Delete Photos, Keep Model:** frees space once you're happy with a model.
@@ -119,6 +126,7 @@ Models are in meters with Y pointing up. GLB files pass the Khronos glTF validat
 | ~~0.7.0~~ | ~~HQ mode: build higher-detail models on a Mac~~ (done) |
 | ~~0.8.0–0.9.0~~ | ~~Photoreal Blender scene, Blender kit export~~ (done) |
 | ~~0.10.0~~ | ~~Ultra detail (8K + displacement), fetch a model after a dropped connection~~ (done) |
+| ~~0.13.0~~ | ~~Early warnings: blur, missed angles, poor light~~ (done) |
 
 ## How it works
 
@@ -141,6 +149,7 @@ L23D/Storage                where scan files live on disk
 L23D/Library                library grid, scan detail, new-scan picker, about
 L23D/Capture/Object         guided object capture (Apple Object Capture)
 L23D/Capture/Person         person capture: helper (ARKit) and spin-chair (LiDAR camera + voice) engines, coverage ring, blur check, person masks, frame store
+L23D/Capture/Quality        scan check: blur, light and missed-angle checks, report, warning screens
 L23D/Reconstruction         on-phone model building, model stats, thumbnails
 L23D/Viewer                 3D model viewer
 L23D/Export                 mesh format, USDZ reader/writer, GLB + OBJ writers, export screen, zip
@@ -148,6 +157,6 @@ L23D/Support                device checks, debug sample model
 L23DTests                   unit tests (Swift Testing)
 ```
 
-Each scan is stored in `Application Support/Scans/<id>/` with `Images/` (photos), `Checkpoint/`, `Model/model.usdz`, `thumbnail.jpg`, and `Exports/`. Person scans also have `Masks/`, `Depth/`, and `frames.json` (camera pose per photo).
+Each scan is stored in `Application Support/Scans/<id>/` with `Images/` (photos), `Checkpoint/`, `Model/model.usdz`, `thumbnail.jpg`, `scan-check.json`, and `Exports/`. Person scans also have `Masks/`, `Depth/`, and `frames.json` (camera pose per photo).
 
 The Xcode project uses synchronized folders: new files in `L23D/`, `L23DMac/`, `Shared/` or `L23DTests/` are picked up automatically. Schemes: **L23D** (iPhone) and **L23D HQ** (Mac).

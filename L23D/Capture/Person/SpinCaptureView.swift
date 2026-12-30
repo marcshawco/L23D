@@ -41,7 +41,10 @@ struct SpinCaptureView: View {
             if count < SpinCaptureModel.minimumShots / 2 {
                 model.phase = .failed("Only \(count) usable photos were saved. Check the light, make sure you're in the middle of the frame, and turn more slowly.")
             } else {
-                finish(.completed(imageCount: count))
+                Task {
+                    await engine?.report().save(to: folder)
+                    finish(.completed(imageCount: count))
+                }
             }
         }
         .confirmationDialog("Discard this scan?", isPresented: $confirmCancel, titleVisibility: .visible) {
@@ -119,6 +122,15 @@ struct SpinCaptureView: View {
                 .padding()
                 .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
 
+                if let hint = model.light.hint {
+                    Label(hint, systemImage: "lightbulb.fill")
+                        .font(.callout.weight(.semibold))
+                        .foregroundStyle(.orange)
+                        .padding(.horizontal)
+                        .padding(.vertical, 10)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+                }
+
                 Picker("Spin length", selection: $model.plan.spinDuration) {
                     ForEach(SpinPlan.durations, id: \.self) { seconds in
                         Text("\(Int(seconds)) s turn").tag(seconds)
@@ -130,12 +142,24 @@ struct SpinCaptureView: View {
                     .buttonStyle(.borderedProminent)
 
             case .betweenSpins:
-                Text("Spin done. For the top of the head, raise the phone about 30 cm and tilt it down, then spin again. Or finish now.")
-                    .font(.callout)
-                    .multilineTextAlignment(.center)
-                    .foregroundStyle(.white)
-                    .padding()
-                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+                VStack(spacing: 12) {
+                    Text("Spin done. For the top of the head, raise the phone about 30 cm and tilt it down, then spin again. Or finish now.")
+                        .font(.callout)
+                        .multilineTextAlignment(.center)
+                        .foregroundStyle(.white)
+                    if let report = model.report {
+                        ScanReportView(report: report)
+                    } else {
+                        ProgressView("Checking photos…")
+                    }
+                }
+                .padding()
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 14))
+                .environment(\.colorScheme, .dark)
+                if model.report?.hasWarnings == true {
+                    Button("Spin Again (Same Height)") { runPass(1) }
+                        .buttonStyle(.bordered)
+                }
                 HStack(spacing: 12) {
                     if model.passesDone < 2 {
                         Button("Spin Again (Raised)") { runPass(2) }
@@ -169,6 +193,7 @@ struct SpinCaptureView: View {
     private func runPass(_ pass: Int) {
         let plan = model.plan
         timeline?.cancel()
+        model.report = nil
         timeline = Task { @MainActor in
             voice?.say(pass == 1 ? "Get seated and face the phone." : "Sit back down and face the phone.")
             for seconds in stride(from: plan.countdown, through: 1, by: -1) {
@@ -190,8 +215,9 @@ struct SpinCaptureView: View {
             }
             engine?.stopShooting()
             model.progress = 1
-            model.passesDone = pass
+            model.passesDone = max(model.passesDone, pass)
             model.phase = .betweenSpins
+            await checkSpin()
         }
     }
 
@@ -201,6 +227,19 @@ struct SpinCaptureView: View {
         voice?.say("Stopped.")
         model.passesDone = max(model.passesDone, 1)
         model.phase = .betweenSpins
+        timeline = Task { await checkSpin() }
+    }
+
+    /// Checks the photos after a spin and says out loud if something needs fixing,
+    /// because a solo user is sitting too far away to read the screen.
+    private func checkSpin() async {
+        // Let the last photos land first.
+        try? await Task.sleep(for: .seconds(1))
+        guard !Task.isCancelled, let report = await engine?.report(), !Task.isCancelled else { return }
+        model.report = report
+        if let problem = report.issues.first(where: \.isWarning) {
+            voice?.say("Check the phone. \(problem.title).")
+        }
     }
 
     // MARK: - Lifecycle

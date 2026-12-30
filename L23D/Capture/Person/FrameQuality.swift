@@ -10,9 +10,11 @@ enum FrameQuality {
     static let maxAngularSpeed: Float = 0.8 // radians / second
     static let maxLinearSpeed: Float = 0.6  // meters / second
 
-    /// Variance of the Laplacian over the middle of the image, sampling every `step` pixels.
+    /// Variance of the Laplacian over the middle of the image, sampling every few pixels.
     /// Higher = sharper.
-    static func sharpness(gray: UnsafeBufferPointer<UInt8>, width: Int, height: Int, bytesPerRow: Int, pixelStride: Int = 1, step: Int = 4) -> Double {
+    static func sharpness(gray: UnsafeBufferPointer<UInt8>, width: Int, height: Int, bytesPerRow: Int, pixelStride: Int = 1) -> Double {
+        // Scales with the photo, so a 4032-wide photo isn't judged harder than a 1920-wide video frame.
+        let step = max(4, width / 480)
         guard width > 4 * step, height > 4 * step else { return 0 }
         // Middle 60% of the frame, where the person is.
         let x0 = width / 5, x1 = width - width / 5

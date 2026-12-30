@@ -18,6 +18,7 @@ struct ScanDetailView: View {
     @State private var showExport = false
     @State private var confirmDeletePhotos = false
     @State private var showHQ = false
+    @State private var report: ScanReport?
 
     var body: some View {
         ScrollView {
@@ -29,6 +30,15 @@ struct ScanDetailView: View {
                 SystemWarningsView()
 
                 statusSection
+
+                if let report {
+                    VStack(alignment: .leading, spacing: 12) {
+                        Text("Scan check").font(.headline)
+                        ScanReportView(report: report)
+                    }
+                    .padding()
+                    .background(.quaternary.opacity(0.5), in: RoundedRectangle(cornerRadius: 14))
+                }
 
                 if scan.status == .ready {
                     actions
@@ -100,6 +110,7 @@ struct ScanDetailView: View {
         }
         .task(id: scan.status) {
             let folder = scan.folder
+            report = ScanReport.load(from: folder)
             diskUsage = await Task.detached { folder.diskUsage }.value
         }
     }

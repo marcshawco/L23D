@@ -51,10 +51,16 @@ final class HelperCaptureEngine: NSObject, ARSessionDelegate, @unchecked Sendabl
     private var latestDepth: PersonMasker.DepthMap?
     private var latestCenterDepth: Float?
     private var frameCounter = 0
+    private var light = LightLevel.good
+    /// When the phone became steady at a new spot without getting a sharp enough picture.
+    private var unsharpSince: TimeInterval?
     private let maxShots = min(PhotogrammetrySession.limits.maximumNumberOfInputImages, CoverageTracker.rings * CoverageTracker.slices)
 
     // --- workQueue state ---
     private let store: PersonFrameStore
+    /// Spots whose photo came out blurry once already. The second try is always kept.
+    private var retried: Set<Int> = []
+    private let inspector = PhotoInspector()
 
     @MainActor
     init(session: ARSession, folder: ScanFolder, model: HelperCaptureModel) throws {
@@ -96,6 +102,34 @@ final class HelperCaptureEngine: NSObject, ARSessionDelegate, @unchecked Sendabl
             Self.lockCameraSettings()
             Task { @MainActor [model] in model.phase = .capturing }
         }
+    }
+
+    /// Pauses capture and checks what has been saved so far. Follow with `resume()` or `finish()`.
+    @MainActor
+    func review() async -> ScanReport {
+        frameQueue.async { [self] in isCapturing = false }
+        // Let an in-flight photo land first.
+        try? await Task.sleep(for: .seconds(0.6))
+        return await report()
+    }
+
+    @MainActor
+    func resume() {
+        frameQueue.async { [self] in if !isFinished { isCapturing = true } }
+    }
+
+    /// Checks the saved photos: which spots they cover, blur, and light.
+    func report() async -> ScanReport {
+        let light = await withCheckedContinuation { done in
+            frameQueue.async { [self] in done.resume(returning: self.light) }
+        }
+        let cells = await withCheckedContinuation { done in
+            workQueue.async { [self] in
+                done.resume(returning: store.manifest.frames.map { CoverageTracker.Cell(ring: $0.ring, slice: $0.slice) })
+            }
+        }
+        let photos = await inspector.check(store.folder.images)
+        return ScanReport(photos: photos, light: light, coverage: CoverageCheck.helper(cells))
     }
 
     /// Stops capturing and writes the frame list. The model moves to `.done(count)`.
@@ -147,6 +181,12 @@ final class HelperCaptureEngine: NSObject, ARSessionDelegate, @unchecked Sendabl
 
         let trackingOK: Bool = if case .normal = frame.camera.trackingState { true } else { false }
 
+        // Exposure locks when capture starts, so the light can only be read before that.
+        if tracker == nil, frameCounter % 15 == 0,
+           let device = ARWorldTrackingConfiguration.configurableCaptureDeviceForPrimaryCamera {
+            light = LightLevel(camera: device)
+        }
+
         guard isCapturing, !isFinished, var tracker else {
             updateAimingUI(timestamp: timestamp, trackingOK: trackingOK)
             return
@@ -155,6 +195,7 @@ final class HelperCaptureEngine: NSObject, ARSessionDelegate, @unchecked Sendabl
         let position = SIMD3(transform.columns.3.x, transform.columns.3.y, transform.columns.3.z)
         var hint: String?
         var current: Int?
+        var isUnsharp = false
 
         switch tracker.placement(of: position) {
         case .tooClose:
@@ -173,12 +214,18 @@ final class HelperCaptureEngine: NSObject, ARSessionDelegate, @unchecked Sendabl
                     self.tracker = tracker
                     capture(cell: cell, transform: transform, center: tracker.center)
                 } else {
-                    hint = "Hold steady"
+                    isUnsharp = true
+                    let since = unsharpSince ?? timestamp
+                    unsharpSince = since
+                    // Steady for a while and still not sharp: the hand isn't the problem.
+                    hint = timestamp - since < 3 ? "Hold steady" : (light.hint ?? "Can't get a sharp photo here — keep walking")
                 }
             } else if tracker.isFilled(cell) {
                 hint = nextHint(tracker)
             }
         }
+
+        if !isUnsharp { unsharpSince = nil }
 
         if timestamp - lastUIUpdate > 0.1 || hint != nil {
             lastUIUpdate = timestamp
@@ -221,15 +268,25 @@ final class HelperCaptureEngine: NSObject, ARSessionDelegate, @unchecked Sendabl
             workQueue.async { [self] in
                 let mask = try? PersonMasker.mask(for: image.value, depth: depth, subjectDistance: subjectDistance)
                 // Skip photos where the person cutout is nearly empty (they walked out of frame).
-                if let mask, mask.coverage < 0.01 { return }
+                if let mask, mask.coverage < 0.01 { return retake(cell) }
+                if PhotoCheck.stats(for: image.value)?.isBlurry == true, retried.insert(cell.index).inserted {
+                    return retake(cell)
+                }
                 if let count = try? store.add(image: image.value, mask: mask, depth: depth, cameraTransform: pose, cell: cell) {
                     Task { @MainActor [model] in
                         model.shots = count
                         UIImpactFeedbackGenerator(style: .light).impactOccurred()
                     }
+                } else {
+                    retake(cell)
                 }
             }
         }
+    }
+
+    /// Marks a spot as empty again, so the ring doesn't show green without a saved photo.
+    private func retake(_ cell: CoverageTracker.Cell) {
+        frameQueue.async { [self] in tracker?.unfill(cell) }
     }
 
     // MARK: - Helpers
@@ -248,7 +305,7 @@ final class HelperCaptureEngine: NSObject, ARSessionDelegate, @unchecked Sendabl
         } else if distance == nil {
             "Point the circle at the person's chest"
         } else {
-            nil
+            light.hint
         }
         Task { @MainActor [model] in
             model.canStart = canStart
@@ -281,6 +338,15 @@ final class HelperCaptureEngine: NSObject, ARSessionDelegate, @unchecked Sendabl
         if device.isWhiteBalanceModeSupported(.continuousAutoWhiteBalance) { device.whiteBalanceMode = .continuousAutoWhiteBalance }
         if device.isFocusModeSupported(.continuousAutoFocus) { device.focusMode = .continuousAutoFocus }
         device.unlockForConfiguration()
+    }
+}
+
+extension LightLevel {
+    /// Reads the light from a running camera's automatic exposure.
+    init(camera device: AVCaptureDevice) {
+        self.init(lux: Self.lux(
+            aperture: Double(device.lensAperture), exposure: device.exposureDuration.seconds, iso: Double(device.iso)
+        ))
     }
 }
 

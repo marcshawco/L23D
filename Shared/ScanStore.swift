@@ -8,6 +8,7 @@ import Foundation
 ///   Model/model.usdz       (model-hq.usdz when built on a Mac)
 ///   thumbnail.jpg
 ///   Exports/       GLB / OBJ / USDZ files made for sharing
+///   scan-check.json   what the photo and coverage check found
 ///   Masks/, Depth/, frames.json   person scans only
 /// ```
 struct ScanFolder: Sendable, Hashable {
@@ -24,6 +25,9 @@ struct ScanFolder: Sendable, Hashable {
     var depth: URL { root.appending(path: "Depth", directoryHint: .isDirectory) }
     var personManifest: URL { root.appending(path: "frames.json") }
     var isPersonScan: Bool { FileManager.default.fileExists(atPath: personManifest.path(percentEncoded: false)) }
+
+    /// Result of the check that runs right after scanning (`ScanReport`).
+    var scanCheck: URL { root.appending(path: "scan-check.json") }
 
     /// High-detail model built on a Mac (HQ mode).
     var hqModelFile: URL { modelDirectory.appending(path: "model-hq.usdz") }
@@ -52,8 +56,8 @@ struct ScanFolder: Sendable, Hashable {
     /// (Object Capture refuses a folder that already has files in it).
     func resetCapture() throws {
         let fm = FileManager.default
-        if fm.fileExists(atPath: personManifest.path(percentEncoded: false)) {
-            try fm.removeItem(at: personManifest)
+        for file in [personManifest, scanCheck] where fm.fileExists(atPath: file.path(percentEncoded: false)) {
+            try fm.removeItem(at: file)
         }
         for dir in [images, checkpoint, masks, depth] {
             if fm.fileExists(atPath: dir.path(percentEncoded: false)) {

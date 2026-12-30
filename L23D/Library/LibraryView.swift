@@ -15,6 +15,9 @@ struct LibraryView: View {
     @State private var capturingScan: Scan?
     @State private var justCaptured: Scan?
     @State private var errorMessage: String?
+    #if DEBUG
+    @State private var showSampleReview = false
+    #endif
 
     private let columns = [GridItem(.adaptive(minimum: 150), spacing: 12)]
 
@@ -60,6 +63,7 @@ struct LibraryView: View {
                         Button("About", systemImage: "info.circle") { showAbout = true }
                         #if DEBUG
                         Button("Add Sample Model", systemImage: "shippingbox") { addSample() }
+                        Button("Preview Scan Check", systemImage: "checklist") { showSampleReview = true }
                         #endif
                     } label: {
                         Image(systemName: "ellipsis.circle")
@@ -82,6 +86,18 @@ struct LibraryView: View {
             .sheet(isPresented: $showTips) {
                 TipsView()
             }
+            #if DEBUG
+            .sheet(isPresented: $showSampleReview) {
+                ScanReviewSheet {
+                    try? await Task.sleep(for: .seconds(1))
+                    return SampleModel.scanReport
+                } onKeepScanning: {
+                    showSampleReview = false
+                } onFinish: {
+                    showSampleReview = false
+                }
+            }
+            #endif
             .fullScreenCover(item: $capturingScan, onDismiss: buildJustCaptured) { scan in
                 switch scan.mode {
                 case .object:
