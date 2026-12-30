@@ -1,6 +1,7 @@
 import Foundation
 import Network
 import Observation
+import Security
 import UIKit
 
 /// A Mac running L23D HQ, found on the local network.
@@ -8,6 +9,11 @@ struct HQMac: Identifiable, Hashable, Sendable {
     let name: String
     let endpoint: NWEndpoint
     var id: String { name }
+
+    /// Where the same Mac answers pairing requests.
+    var pairingEndpoint: NWEndpoint {
+        .service(name: name, type: HQ.pairingServiceType, domain: "local.", interface: nil)
+    }
 }
 
 /// Finds L23D HQ Macs on the same Wi-Fi (Bonjour).
@@ -51,18 +57,33 @@ final class HQBrowser {
     }
 }
 
-/// Remembers the pairing code for each Mac.
+/// Keeps each paired Mac's key in the Keychain (this device only, never in backups or iCloud).
 enum HQPairing {
-    static func code(for mac: String) -> String? {
-        UserDefaults.standard.string(forKey: "hq.pairing.\(mac)")
+    private static func query(_ mac: String) -> [CFString: Any] {
+        [kSecClass: kSecClassGenericPassword, kSecAttrService: "com.marcshawco.L23D.hq", kSecAttrAccount: mac]
     }
 
-    static func save(_ code: String, for mac: String) {
-        UserDefaults.standard.set(code, forKey: "hq.pairing.\(mac)")
+    static func key(for mac: String) -> Data? {
+        var query = query(mac)
+        query[kSecReturnData] = true
+        var result: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+              let key = result as? Data, key.count == HQSecurity.keySize else { return nil }
+        return key
+    }
+
+    @discardableResult
+    static func save(_ key: Data, for mac: String) -> Bool {
+        forget(mac)
+        var item = query(mac)
+        item[kSecValueData] = key
+        item[kSecAttrAccessible] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        return SecItemAdd(item as CFDictionary, nil) == errSecSuccess
     }
 
     static func forget(_ mac: String) {
-        UserDefaults.standard.removeObject(forKey: "hq.pairing.\(mac)")
+        SecItemDelete(query(mac) as CFDictionary)
+        UserDefaults.standard.removeObject(forKey: "hq.pairing.\(mac)") // plain-text code from before v0.11
     }
 }
 
@@ -112,15 +133,17 @@ final class HQTransfer {
     /// Set once every photo reached the Mac. The Mac keeps building even if the
     /// connection drops, so this ID can fetch the model later.
     private(set) var sentJobID: UUID?
+    /// The Mac refused our key (it was unpaired, or this isn't the Mac we paired with).
+    private(set) var needsPairing = false
     @ObservationIgnored private var connection: HQConnection?
 
     /// Runs the whole round trip. On success the model is at `destination`.
     func run(
         folder: ScanFolder, scanName: String, mode: ScanMode, detail: HQDetail,
-        endpoint: NWEndpoint, pairingCode: String, destination: URL, deviceName: String = UIDevice.current.name
+        endpoint: NWEndpoint, key: Data, destination: URL, deviceName: String = UIDevice.current.name
     ) async {
         sentJobID = nil
-        await session(endpoint: endpoint, pairingCode: pairingCode, deviceName: deviceName) { connection in
+        await session(endpoint: endpoint, key: key, deviceName: deviceName) { connection in
             // Upload.
             let files = HQPackage.files(in: folder)
             guard !files.isEmpty else { throw HQErrorMessage(message: "This scan has no photos to send.") }
@@ -148,37 +171,72 @@ final class HQTransfer {
     /// Picks up a job sent earlier whose connection dropped: waits for the build if it is
     /// still running, then downloads the model.
     func fetch(
-        jobID: UUID, endpoint: NWEndpoint, pairingCode: String, destination: URL,
+        jobID: UUID, endpoint: NWEndpoint, key: Data, destination: URL,
         deviceName: String = UIDevice.current.name
     ) async {
         sentJobID = jobID
-        await session(endpoint: endpoint, pairingCode: pairingCode, deviceName: deviceName) { connection in
+        await session(endpoint: endpoint, key: key, deviceName: deviceName) { connection in
             try await connection.send(.fetch, json: HQFetch(jobID: jobID))
             self.phase = .building(0, "Checking on the Mac")
             try await self.receiveResult(on: connection, destination: destination)
         }
     }
 
-    /// Connects, says hello with the pairing code, runs `body`, and turns errors into `.failed`.
-    private func session(
-        endpoint: NWEndpoint, pairingCode: String, deviceName: String,
-        _ body: (HQConnection) async throws -> Void
-    ) async {
+    /// Pairs with a Mac using the code on its screen. Returns the key to keep, or nil after `.failed`.
+    func pair(endpoint: NWEndpoint, code: String, deviceName: String = UIDevice.current.name) async -> Data? {
         phase = .connecting
-        let parameters = NWParameters.tcp
-        parameters.includePeerToPeer = true
-        let connection = HQConnection(NWConnection(to: endpoint, using: parameters))
+        sentJobID = nil
+        needsPairing = false
+        let connection = HQConnection(NWConnection(to: endpoint, using: HQSecurity.pairingParameters()))
         self.connection = connection
+        let watchdog = Self.watchdog(for: connection)
         defer {
+            watchdog.cancel()
             connection.cancel()
             self.connection = nil
         }
         do {
             try await connection.start()
-            try await connection.send(.hello, json: HQHello(version: HQ.protocolVersion, pairingCode: pairingCode, deviceName: deviceName))
+            return try await HQPairingExchange.pairAsPhone(on: connection, code: code, deviceName: deviceName)
+        } catch {
+            phase = .failed((error as? LocalizedError)?.errorDescription ?? error.localizedDescription)
+            return nil
+        }
+    }
+
+    /// Gives up on a Mac that doesn't answer.
+    private static func watchdog(for connection: HQConnection) -> Task<Void, any Error> {
+        Task {
+            try await Task.sleep(for: .seconds(15))
+            connection.cancel()
+        }
+    }
+
+    /// Connects (encrypted), says hello, runs `body`, and turns errors into `.failed`.
+    private func session(
+        endpoint: NWEndpoint, key: Data, deviceName: String,
+        _ body: (HQConnection) async throws -> Void
+    ) async {
+        phase = .connecting
+        needsPairing = false
+        let connection = HQConnection(NWConnection(to: endpoint, using: HQSecurity.tlsParameters(key: key)))
+        let watchdog = Self.watchdog(for: connection)
+        self.connection = connection
+        defer {
+            watchdog.cancel()
+            connection.cancel()
+            self.connection = nil
+        }
+        do {
+            try await connection.start()
+            try await connection.send(.hello, json: HQHello(version: HQ.protocolVersion, deviceName: deviceName))
             let reply = try await connection.receiveMessage()
             guard reply.type == .helloOK else { throw HQTransferError.unexpected(reply.type, expected: .helloOK) }
+            watchdog.cancel()
             try await body(connection)
+        } catch NWError.tls {
+            needsPairing = true
+            phase = .failed("This Mac doesn't recognize this iPhone. Type the pairing code shown in L23D HQ to pair again.")
         } catch {
             let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
             phase = .failed(message)

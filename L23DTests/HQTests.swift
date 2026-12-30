@@ -1,7 +1,10 @@
+import CryptoKit
 import Foundation
 import Network
 import Testing
 @testable import L23D
+
+private let testKey = Data(repeating: 0x5A, count: HQSecurity.keySize)
 
 /// Stands in for the Mac's photogrammetry: checks what arrived and returns the sample model.
 final class FakeBuilder: HQBuilder, @unchecked Sendable {
@@ -41,16 +44,16 @@ struct HQLoopbackTests {
         return folder
     }
 
-    private func startServer(code: String, builder: FakeBuilder, jobs existing: URL? = nil) async throws -> (HQServer, UInt16, URL) {
+    private func startServer(builder: FakeBuilder, jobs existing: URL? = nil) async throws -> (HQServer, UInt16, URL) {
         let jobs = existing ?? FileManager.default.temporaryDirectory.appending(path: "hq-server-\(UUID().uuidString)")
-        let server = HQServer(pairingCode: code, jobsDirectory: jobs, builder: builder) { _ in }
+        let server = HQServer(key: testKey, jobsDirectory: jobs, builder: builder) { _ in }
         let port = try await server.start(serviceName: nil)
         return (server, port, jobs)
     }
 
     @Test func roundTripSendsPhotosAndReturnsModel() async throws {
         let builder = FakeBuilder()
-        let (server, port, jobs) = try await startServer(code: "123456", builder: builder)
+        let (server, port, jobs) = try await startServer(builder: builder)
         defer { server.stop(); try? FileManager.default.removeItem(at: jobs) }
         let folder = try makeScanFolder()
         defer { try? FileManager.default.removeItem(at: folder.root.deletingLastPathComponent()) }
@@ -59,7 +62,7 @@ struct HQLoopbackTests {
         let endpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!)
         await transfer.run(
             folder: folder, scanName: "Test", mode: .personHelper, detail: .full,
-            endpoint: endpoint, pairingCode: "123456", destination: folder.hqModelFile, deviceName: "Test iPhone"
+            endpoint: endpoint, key: testKey, destination: folder.hqModelFile, deviceName: "Test iPhone"
         )
 
         #expect(transfer.phase == .done(folder.hqModelFile))
@@ -77,9 +80,9 @@ struct HQLoopbackTests {
         #expect(stats.triangleCount == 12)
     }
 
-    @Test func wrongPairingCodeIsRefused() async throws {
+    @Test func unpairedDeviceCannotConnect() async throws {
         let builder = FakeBuilder()
-        let (server, port, jobs) = try await startServer(code: "111111", builder: builder)
+        let (server, port, jobs) = try await startServer(builder: builder)
         defer { server.stop(); try? FileManager.default.removeItem(at: jobs) }
         let folder = try makeScanFolder()
         defer { try? FileManager.default.removeItem(at: folder.root.deletingLastPathComponent()) }
@@ -88,13 +91,13 @@ struct HQLoopbackTests {
         await transfer.run(
             folder: folder, scanName: "Test", mode: .object, detail: .medium,
             endpoint: .hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!),
-            pairingCode: "999999", destination: folder.hqModelFile, deviceName: "Intruder"
+            key: Data(repeating: 1, count: 32), destination: folder.hqModelFile, deviceName: "Intruder"
         )
-        guard case .failed(let message) = transfer.phase else {
+        guard case .failed = transfer.phase else {
             Issue.record("expected failure, got \(transfer.phase)")
             return
         }
-        #expect(message.contains("pairing code"))
+        #expect(transfer.needsPairing)
         #expect(builder.job == nil)
         #expect(!folder.hasHQModel)
     }
@@ -107,7 +110,7 @@ extension HQLoopbackTests {
 
     @Test func droppedConnectionCanFetchTheModelLater() async throws {
         let builder = FakeBuilder()
-        let (server, port, jobs) = try await startServer(code: "123456", builder: builder)
+        let (server, port, jobs) = try await startServer(builder: builder)
         defer { server.stop(); try? FileManager.default.removeItem(at: jobs) }
         let folder = try makeScanFolder()
         defer { try? FileManager.default.removeItem(at: folder.root.deletingLastPathComponent()) }
@@ -117,7 +120,7 @@ extension HQLoopbackTests {
         let run = Task {
             await transfer.run(
                 folder: folder, scanName: "Test", mode: .object, detail: .ultra,
-                endpoint: local(port), pairingCode: "123456", destination: folder.hqModelFile, deviceName: "Test iPhone"
+                endpoint: local(port), key: testKey, destination: folder.hqModelFile, deviceName: "Test iPhone"
             )
         }
         while transfer.sentJobID == nil { try await Task.sleep(for: .milliseconds(20)) }
@@ -132,29 +135,29 @@ extension HQLoopbackTests {
 
         // The Mac kept building; a new connection gets the model.
         let again = HQTransfer()
-        await again.fetch(jobID: jobID, endpoint: local(port), pairingCode: "123456", destination: folder.hqModelFile, deviceName: "Test iPhone")
+        await again.fetch(jobID: jobID, endpoint: local(port), key: testKey, destination: folder.hqModelFile, deviceName: "Test iPhone")
         #expect(again.phase == .done(folder.hqModelFile))
         #expect(builder.job?.detail == .ultra)
         #expect(try await ModelInspector.stats(for: folder.hqModelFile).triangleCount == 12)
 
         // After the Mac app restarts, the finished model is still found on disk.
         server.stop()
-        let (restarted, newPort, _) = try await startServer(code: "123456", builder: FakeBuilder(), jobs: jobs)
+        let (restarted, newPort, _) = try await startServer(builder: FakeBuilder(), jobs: jobs)
         defer { restarted.stop() }
         try FileManager.default.removeItem(at: folder.hqModelFile)
         let third = HQTransfer()
-        await third.fetch(jobID: jobID, endpoint: local(newPort), pairingCode: "123456", destination: folder.hqModelFile, deviceName: "Test iPhone")
+        await third.fetch(jobID: jobID, endpoint: local(newPort), key: testKey, destination: folder.hqModelFile, deviceName: "Test iPhone")
         #expect(third.phase == .done(folder.hqModelFile))
     }
 
     @Test func fetchingAnUnknownJobExplains() async throws {
-        let (server, port, jobs) = try await startServer(code: "123456", builder: FakeBuilder())
+        let (server, port, jobs) = try await startServer(builder: FakeBuilder())
         defer { server.stop(); try? FileManager.default.removeItem(at: jobs) }
         let folder = try makeScanFolder()
         defer { try? FileManager.default.removeItem(at: folder.root.deletingLastPathComponent()) }
 
         let transfer = HQTransfer()
-        await transfer.fetch(jobID: UUID(), endpoint: local(port), pairingCode: "123456", destination: folder.hqModelFile, deviceName: "Test iPhone")
+        await transfer.fetch(jobID: UUID(), endpoint: local(port), key: testKey, destination: folder.hqModelFile, deviceName: "Test iPhone")
         guard case .failed(let message) = transfer.phase else {
             Issue.record("expected failure, got \(transfer.phase)")
             return
@@ -173,36 +176,137 @@ extension HQLoopbackTests {
 }
 
 extension HQLoopbackTests {
-    @Test func wrongCodesLockPairingEvenForTheRightCode() async throws {
-        let jobs = FileManager.default.temporaryDirectory.appending(path: "hq-server-\(UUID().uuidString)")
-        let server = HQServer(pairingCode: "123456", jobsDirectory: jobs, builder: FakeBuilder(), maxWrongCodes: 2, lockout: .seconds(600)) { _ in }
-        let port = try await server.start(serviceName: nil)
+    private func wrong(_ code: String) -> String {
+        // Differs only in the last digit: the hardest case to notice.
+        String(code.dropLast()) + (code.last == "0" ? "1" : "0")
+    }
+
+    @Test func pairingGivesTheKeyAndRetiresTheCode() async throws {
+        let (server, port, jobs) = try await startServer(builder: FakeBuilder())
         defer { server.stop(); try? FileManager.default.removeItem(at: jobs) }
         let folder = try makeScanFolder()
         defer { try? FileManager.default.removeItem(at: folder.root.deletingLastPathComponent()) }
 
+        let code = await server.pairingCode
+        #expect(code.count == HQSecurity.codeLength)
+        let transfer = HQTransfer()
+        let key = try #require(await transfer.pair(endpoint: local(server.pairingPort), code: code, deviceName: "Test iPhone"))
+        #expect(key == testKey)
+
+        // The key works for a real job, and the code doesn't work twice.
+        await transfer.run(
+            folder: folder, scanName: "Test", mode: .object, detail: .full,
+            endpoint: local(port), key: key, destination: folder.hqModelFile, deviceName: "Test iPhone"
+        )
+        #expect(transfer.phase == .done(folder.hqModelFile))
+        #expect(await transfer.pair(endpoint: local(server.pairingPort), code: code, deviceName: "Again") == nil)
+    }
+
+    @Test func wrongCodesLockPairingUntilReset() async throws {
+        let jobs = FileManager.default.temporaryDirectory.appending(path: "hq-server-\(UUID().uuidString)")
+        let server = HQServer(key: testKey, jobsDirectory: jobs, builder: FakeBuilder(), maxWrongCodes: 2, lockout: .seconds(600)) { _ in }
+        try await server.start(serviceName: nil)
+        defer { server.stop(); try? FileManager.default.removeItem(at: jobs) }
+
         func attempt(_ code: String) async -> String {
             let transfer = HQTransfer()
-            await transfer.run(
-                folder: folder, scanName: "Test", mode: .object, detail: .medium,
-                endpoint: local(port), pairingCode: code, destination: folder.hqModelFile, deviceName: "Guesser"
-            )
+            if await transfer.pair(endpoint: local(server.pairingPort), code: code, deviceName: "Guesser") != nil { return "ok" }
             if case .failed(let message) = transfer.phase { return message }
-            return "ok"
+            return "?"
         }
-        #expect(await attempt("000000").contains("Wrong pairing code"))
-        #expect(await attempt("000001").contains("Wrong pairing code"))
-        // Now locked: the right code is refused too.
-        #expect(await attempt("123456").contains("Too many wrong pairing codes"))
-        #expect(!folder.hasHQModel)
+        for _ in 0..<2 {
+            let code = await server.pairingCode
+            #expect(await attempt(wrong(code)).contains("Wrong pairing code"))
+            #expect(await server.pairingCode != code, "a tried code is retired")
+        }
+        // Paused: the right code is refused too, until someone at the Mac asks for a new one.
+        #expect(await attempt(await server.pairingCode).contains("Too many wrong pairing codes"))
+        await server.newPairingCode()
+        #expect(await attempt(await server.pairingCode) == "ok")
+    }
+
+    /// Passes bytes between the two sides and keeps a copy, like someone listening on the Wi-Fi.
+    private final class Wiretap: @unchecked Sendable {
+        private let lock = NSLock()
+        private var heard = Data()
+        private var links: [NWConnection] = []
+        private let queue = DispatchQueue(label: "tap")
+        private var listener: NWListener?
+        var bytes: Data { lock.withLock { heard } }
+
+        func start(to target: NWEndpoint) async throws -> UInt16 {
+            let listener = try NWListener(using: .tcp)
+            self.listener = listener
+            listener.newConnectionHandler = { [self] inbound in
+                let outbound = NWConnection(to: target, using: .tcp)
+                lock.withLock { links += [inbound, outbound] }
+                inbound.start(queue: queue)
+                outbound.start(queue: queue)
+                pump(inbound, outbound)
+                pump(outbound, inbound)
+            }
+            let once = ResumeOnce()
+            return await withCheckedContinuation { continuation in
+                listener.stateUpdateHandler = { state in
+                    if case .ready = state { once.run { continuation.resume(returning: listener.port!.rawValue) } }
+                }
+                listener.start(queue: queue)
+            }
+        }
+
+        private func pump(_ from: NWConnection, _ to: NWConnection) {
+            from.receive(minimumIncompleteLength: 1, maximumLength: 1 << 20) { [self] data, _, done, error in
+                if let data {
+                    lock.withLock { heard.append(data) }
+                    to.send(content: data, completion: .contentProcessed { _ in })
+                }
+                if done || error != nil { to.cancel() } else { pump(from, to) }
+            }
+        }
+
+        func stop() {
+            listener?.cancel()
+            lock.withLock { links }.forEach { $0.cancel() }
+        }
+    }
+
+    @Test func nothingReadableCrossesTheNetwork() async throws {
+        let (server, port, jobs) = try await startServer(builder: FakeBuilder())
+        defer { server.stop(); try? FileManager.default.removeItem(at: jobs) }
+        let folder = try makeScanFolder()
+        defer { try? FileManager.default.removeItem(at: folder.root.deletingLastPathComponent()) }
+        let photo = Data("PRIVATE-PHOTO-CONTENT".utf8)
+        try photo.write(to: folder.images.appending(path: "0003.jpg"))
+
+        let pairTap = Wiretap(), scanTap = Wiretap()
+        defer { pairTap.stop(); scanTap.stop() }
+        let pairPort = try await pairTap.start(to: local(server.pairingPort))
+        let scanPort = try await scanTap.start(to: local(port))
+
+        let code = await server.pairingCode
+        let transfer = HQTransfer()
+        let key = try #require(await transfer.pair(endpoint: local(pairPort), code: code, deviceName: "Test iPhone"))
+        await transfer.run(
+            folder: folder, scanName: "SecretScanName", mode: .object, detail: .full,
+            endpoint: local(scanPort), key: key, destination: folder.hqModelFile, deviceName: "Test iPhone"
+        )
+        #expect(transfer.phase == .done(folder.hqModelFile))
+
+        #expect(pairTap.bytes.count > 500, "the tap really saw the exchange")
+        #expect(pairTap.bytes.range(of: Data(code.utf8)) == nil)
+        #expect(pairTap.bytes.range(of: key) == nil)
+        #expect(scanTap.bytes.count > 3 * HQ.chunkSize)
+        for secret in [photo, Data("SecretScanName".utf8), Data("Images/0001.jpg".utf8), Data("Test iPhone".utf8), key] {
+            #expect(scanTap.bytes.range(of: secret) == nil)
+        }
     }
 
     /// Talks to the server by hand, to send things the real app never would.
     private func rawUpload(port: UInt16, job: HQJobStart, path: String, announced: Int64, data: Data) async throws -> String {
-        let connection = HQConnection(NWConnection(to: local(port), using: .tcp))
+        let connection = HQConnection(NWConnection(to: local(port), using: HQSecurity.tlsParameters(key: testKey)))
         defer { connection.cancel() }
         try await connection.start()
-        try await connection.send(.hello, json: HQHello(version: HQ.protocolVersion, pairingCode: "123456", deviceName: "Raw"))
+        try await connection.send(.hello, json: HQHello(version: HQ.protocolVersion, deviceName: "Raw"))
         _ = try await connection.receiveMessage()
         try await connection.send(.jobStart, json: job)
         try await connection.send(.fileHeader, json: HQFileHeader(path: path, size: announced))
@@ -216,7 +320,7 @@ extension HQLoopbackTests {
     }
 
     @Test func uploadsOutsideTheScanFoldersAreRefused() async throws {
-        let (server, port, jobs) = try await startServer(code: "123456", builder: FakeBuilder())
+        let (server, port, jobs) = try await startServer(builder: FakeBuilder())
         defer { server.stop(); try? FileManager.default.removeItem(at: jobs) }
 
         let job = HQJobStart(jobID: UUID(), scanName: "Evil", mode: "object", detail: .full, fileCount: 1, totalBytes: 3)
@@ -227,7 +331,7 @@ extension HQLoopbackTests {
     }
 
     @Test func filesLargerThanAnnouncedAreRefused() async throws {
-        let (server, port, jobs) = try await startServer(code: "123456", builder: FakeBuilder())
+        let (server, port, jobs) = try await startServer(builder: FakeBuilder())
         defer { server.stop(); try? FileManager.default.removeItem(at: jobs) }
 
         let job = HQJobStart(jobID: UUID(), scanName: "Big", mode: "object", detail: .full, fileCount: 1, totalBytes: 3)
@@ -241,7 +345,7 @@ extension HQLoopbackTests {
 
     @Test func aJobIDCanOnlyBeUsedOnce() async throws {
         let builder = FakeBuilder()
-        let (server, port, jobs) = try await startServer(code: "123456", builder: builder)
+        let (server, port, jobs) = try await startServer(builder: builder)
         defer { server.stop(); try? FileManager.default.removeItem(at: jobs) }
         let folder = try makeScanFolder()
         defer { try? FileManager.default.removeItem(at: folder.root.deletingLastPathComponent()) }
@@ -249,7 +353,7 @@ extension HQLoopbackTests {
         let transfer = HQTransfer()
         await transfer.run(
             folder: folder, scanName: "Test", mode: .object, detail: .full,
-            endpoint: local(port), pairingCode: "123456", destination: folder.hqModelFile, deviceName: "Test iPhone"
+            endpoint: local(port), key: testKey, destination: folder.hqModelFile, deviceName: "Test iPhone"
         )
         let jobID = try #require(transfer.sentJobID)
         let again = HQJobStart(jobID: jobID, scanName: "Again", mode: "object", detail: .full, fileCount: 1, totalBytes: 1)
@@ -262,21 +366,53 @@ extension HQLoopbackTests {
 
 struct HQGuardTests {
     @Test func lockoutEndsAfterTheWait() async {
-        let guardrail = HQPairingGuard(maxWrongCodes: 3, lockout: .seconds(60))
+        let desk = HQPairingDesk(maxWrongCodes: 2, lockout: .seconds(60))
         let start = ContinuousClock.now
-        #expect(await guardrail.check(code: "1", against: "9", now: start) == .wrong)
-        #expect(await guardrail.check(code: "9", against: "9", now: start) == .accepted) // a right code resets the count
-        for _ in 0..<3 { #expect(await guardrail.check(code: "1", against: "9", now: start) == .wrong) }
-        #expect(await guardrail.check(code: "9", against: "9", now: start + .seconds(10)) == .lockedOut(seconds: 51))
-        #expect(await guardrail.check(code: "9", against: "9", now: start + .seconds(61)) == .accepted)
+        for _ in 0..<2 {
+            #expect(await desk.begin(now: start) == .ready(code: await desk.code))
+            #expect(await desk.begin(now: start) == .busy) // one at a time
+            await desk.finish(codeUsed: true, success: false, now: start)
+        }
+        #expect(await desk.begin(now: start + .seconds(10)) == .lockedOut(seconds: 51))
+        #expect(await desk.begin(now: start + .seconds(61)) == .ready(code: await desk.code))
     }
 
     @Test func onlyAFewUnpairedConnectionsAtOnce() async {
-        let guardrail = HQPairingGuard()
-        for _ in 0..<HQ.maxUnpairedConnections { #expect(await guardrail.beginUnpaired()) }
-        #expect(await guardrail.beginUnpaired() == false)
-        await guardrail.endUnpaired()
-        #expect(await guardrail.beginUnpaired())
+        let desk = HQPairingDesk()
+        for _ in 0..<HQ.maxUnpairedConnections { #expect(await desk.beginUnpaired()) }
+        #expect(await desk.beginUnpaired() == false)
+        await desk.endUnpaired()
+        #expect(await desk.beginUnpaired())
+    }
+
+    /// Someone in the middle has to use their own keys, so neither side accepts them even
+    /// when both real sides have the same code.
+    @Test func swappedKeysAreCaught() throws {
+        let phone = Curve25519.KeyAgreement.PrivateKey(), mac = Curve25519.KeyAgreement.PrivateKey(), middle = Curve25519.KeyAgreement.PrivateKey()
+        func key(_ k: Curve25519.KeyAgreement.PrivateKey) -> Data { k.publicKey.rawRepresentation }
+        let code = "12345678", nonce = HQSecurity.randomBytes(32)
+        let phoneSide = try HQPairingExchange(role: .phone, code: code, privateKey: phone, phoneKey: key(phone), macKey: key(middle))
+        let macSide = try HQPairingExchange(role: .mac, code: code, privateKey: mac, phoneKey: key(middle), macKey: key(mac))
+        #expect(throws: HQPairingError.wrongCode) { try macSide.verify(phoneSide.commitment(round: 0, nonce: nonce), nonce: nonce, round: 0) }
+        #expect(throws: HQPairingError.wrongCode) { try phoneSide.verify(macSide.commitment(round: 0, nonce: nonce), nonce: nonce, round: 0) }
+        #expect(throws: HQPairingError.badKey) { try phoneSide.open(try macSide.seal(testKey)) }
+
+        // Same keys: works, but a side's own message can't be bounced back at it.
+        let a = try HQPairingExchange(role: .phone, code: code, privateKey: phone, phoneKey: key(phone), macKey: key(mac))
+        let b = try HQPairingExchange(role: .mac, code: code, privateKey: mac, phoneKey: key(phone), macKey: key(mac))
+        try b.verify(a.commitment(round: 3, nonce: nonce), nonce: nonce, round: 3)
+        #expect(throws: HQPairingError.wrongCode) { try a.verify(a.commitment(round: 3, nonce: nonce), nonce: nonce, round: 3) }
+        try b.checkConfirmation(a.confirmation())
+        #expect(try a.open(try b.seal(testKey)) == testKey)
+    }
+
+    @Test func keychainRemembersAndForgets() {
+        let mac = "Test Mac \(UUID().uuidString)"
+        #expect(HQPairing.key(for: mac) == nil)
+        #expect(HQPairing.save(testKey, for: mac))
+        #expect(HQPairing.key(for: mac) == testKey)
+        HQPairing.forget(mac)
+        #expect(HQPairing.key(for: mac) == nil)
     }
 
     @Test func uploadsAreLimitedToScanFolders() {

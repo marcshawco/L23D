@@ -5,6 +5,7 @@ import SwiftUI
 struct HQWindow: View {
     @Environment(HQServerModel.self) private var model
     @State private var showFolderBuild = false
+    @State private var confirmUnpair = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
@@ -35,6 +36,11 @@ struct HQWindow: View {
         .sheet(isPresented: $showFolderBuild) {
             FolderBuildSheet()
         }
+        .confirmationDialog("Unpair every iPhone?", isPresented: $confirmUnpair) {
+            Button("Unpair All", role: .destructive) { Task { await model.unpairAll() } }
+        } message: {
+            Text("Each iPhone will need a new pairing code before it can send scans again.")
+        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             model.refreshBlender()
         }
@@ -55,6 +61,9 @@ struct HQWindow: View {
                 if let client = model.lastClient {
                     Text("Last connected: \(client)").font(.callout).foregroundStyle(.secondary)
                 }
+                if let paired = model.pairedMessage {
+                    Label(paired, systemImage: "lock.fill").font(.callout).foregroundStyle(.secondary)
+                }
                 if model.listeningPort != nil, let problem = model.problem {
                     Text(problem).font(.callout).foregroundStyle(.orange)
                 }
@@ -62,11 +71,12 @@ struct HQWindow: View {
             Spacer()
             VStack(alignment: .trailing, spacing: 6) {
                 Text("Pairing code").font(.caption).foregroundStyle(.secondary)
-                Text(model.pairingCode)
+                Text(model.pairingCode.isEmpty ? "—" : "\(model.pairingCode.prefix(4)) \(model.pairingCode.suffix(4))")
                     .font(.system(size: 34, weight: .bold, design: .monospaced))
                     .textSelection(.enabled)
                 HStack {
-                    Button("New Code") { Task { await model.resetCode() } }
+                    Button("New Code") { Task { await model.newCode() } }
+                    Button("Unpair All") { confirmUnpair = true }
                     Button("Show Jobs Folder") { model.revealJobsFolder() }
                 }
                 .controlSize(.small)

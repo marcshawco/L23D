@@ -7,11 +7,13 @@ import RealityKit
 /// HQ mode: the iPhone sends a scan's photos to the L23D HQ Mac app over Wi-Fi,
 /// the Mac builds a high-detail model, and sends it back.
 ///
+/// Paired devices talk over TLS; see `HQSecurity` for pairing and encryption.
+///
 /// Wire format: every message is a 12-byte header (type: UInt32, length: UInt64, little-endian)
 /// followed by `length` bytes. JSON messages carry small structs; file data is streamed.
 ///
 ///     iPhone                         Mac
-///     hello(code) ─────────────────▶
+///     hello ───────────────────────▶
 ///                 ◀───────────────── helloOK | error
 ///     jobStart ────────────────────▶
 ///     (fileHeader + fileData) × N ─▶
@@ -20,7 +22,9 @@ import RealityKit
 ///                 ◀───────────────── resultHeader + resultData | error
 enum HQ {
     static let serviceType = "_l23d-hq._tcp"
-    static let protocolVersion = 2 // 2: Ultra detail + fetch a finished job again
+    /// Pairing exchange only. Scans never travel over this one.
+    static let pairingServiceType = "_l23d-pair._tcp"
+    static let protocolVersion = 3 // 2: Ultra detail + fetch a finished job again. 3: encrypted
     /// Chunk size for streaming files.
     static let chunkSize = 1 << 20
     /// Largest JSON/small message we accept in memory.
@@ -30,7 +34,7 @@ enum HQ {
     /// The first message (hello) must be tiny and arrive quickly.
     static let maxHelloSize: UInt64 = 4096
     static let helloTimeout: Duration = .seconds(10)
-    /// Connections that have not given the pairing code yet.
+    /// Connections that have not proved they are paired yet.
     static let maxUnpairedConnections = 8
     /// Wrong pairing codes in a row before the Mac stops accepting codes for a while.
     static let maxWrongCodes = 5
@@ -110,6 +114,13 @@ enum HQMessageType: UInt32, Sendable {
     case resultData
     /// iPhone → Mac: "send me the model for this job" (after a dropped connection).
     case fetch
+    // Pairing (see HQPairingExchange).
+    case pairStart
+    case pairReply
+    case pairCommit
+    case pairReveal
+    case pairConfirm
+    case pairKey
 }
 
 struct HQFetch: Codable, Sendable {
@@ -118,7 +129,6 @@ struct HQFetch: Codable, Sendable {
 
 struct HQHello: Codable, Sendable {
     var version: Int
-    var pairingCode: String
     var deviceName: String
 }
 

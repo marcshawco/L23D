@@ -50,7 +50,9 @@ struct HQJobRow: Identifiable, Equatable {
 @MainActor
 @Observable
 final class HQServerModel {
-    private(set) var pairingCode: String
+    /// Changes after every pairing attempt; empty until the server is up.
+    private(set) var pairingCode = ""
+    private(set) var pairedMessage: String?
     private(set) var listeningPort: UInt16?
     private(set) var problem: String?
     private(set) var lastClient: String?
@@ -65,21 +67,21 @@ final class HQServerModel {
     }()
 
     init() {
-        if let saved = UserDefaults.standard.string(forKey: "pairingCode"), saved.count == 6 {
-            pairingCode = saved
-        } else {
-            pairingCode = Self.newCode()
-            UserDefaults.standard.set(pairingCode, forKey: "pairingCode")
-        }
+        UserDefaults.standard.removeObject(forKey: "pairingCode") // plain-text code from before v0.11
     }
 
     var serviceName: String { Host.current().localizedName ?? "Mac" }
 
     func start() async {
         guard server == nil else { return }
-        let server = HQServer(
-            pairingCode: pairingCode, jobsDirectory: Self.jobsDirectory, builder: PhotogrammetryBuilder()
-        ) { [weak self] event in
+        let key: Data
+        do {
+            key = try HQKeyFile.loadOrCreate()
+        } catch {
+            problem = "Couldn't open the pairing key: \(error.localizedDescription)"
+            return
+        }
+        let server = HQServer(key: key, jobsDirectory: Self.jobsDirectory, builder: PhotogrammetryBuilder()) { [weak self] event in
             Task { @MainActor in self?.handle(event) }
         }
         self.server = server
@@ -90,13 +92,25 @@ final class HQServerModel {
         }
     }
 
-    /// Makes a new pairing code; iPhones will need to enter it again.
-    func resetCode() async {
+    /// Shows a new pairing code. iPhones that are already paired are not affected.
+    func newCode() async {
+        problem = nil
+        await server?.newPairingCode()
+    }
+
+    /// Replaces the key, so every iPhone has to pair again.
+    func unpairAll() async {
         server?.stop()
         server = nil
         listeningPort = nil
-        pairingCode = Self.newCode()
-        UserDefaults.standard.set(pairingCode, forKey: "pairingCode")
+        pairingCode = ""
+        pairedMessage = nil
+        do {
+            try HQKeyFile.delete()
+        } catch {
+            problem = "Couldn't remove the pairing key: \(error.localizedDescription)"
+            return
+        }
         await start()
     }
 
@@ -151,6 +165,11 @@ final class HQServerModel {
             if let message { problem = message }
         case .clientConnected(let name):
             lastClient = name
+        case .pairingCode(let code):
+            pairingCode = code
+        case .paired(let name):
+            problem = nil
+            pairedMessage = "Paired with \(name)."
         case .rejected(let name):
             problem = "\(name) tried to connect with the wrong pairing code."
         case .jobReceiving(let job, let fraction):
@@ -196,8 +215,27 @@ final class HQServerModel {
             jobs[index].status = status
         }
     }
+}
 
-    private static func newCode() -> String {
-        String(format: "%06d", Int.random(in: 0...999_999))
+/// The Mac's long random key, in a file only this user can read.
+/// Not the Keychain: the app is signed ad hoc, so macOS would ask for a password after every update.
+enum HQKeyFile {
+    static let defaultURL = URL.applicationSupportDirectory.appending(path: "L23D HQ/pairing.key")
+
+    static func loadOrCreate(at url: URL = defaultURL) throws -> Data {
+        if let key = try? Data(contentsOf: url), key.count == HQSecurity.keySize { return key }
+        let key = HQSecurity.randomBytes(HQSecurity.keySize)
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? FileManager.default.removeItem(at: url)
+        // Created private from the start, never readable by others even for a moment.
+        guard FileManager.default.createFile(
+            atPath: url.path(percentEncoded: false), contents: key, attributes: [.posixPermissions: 0o600]
+        ) else { throw CocoaError(.fileWriteUnknown) }
+        return key
+    }
+
+    static func delete(at url: URL = defaultURL) throws {
+        guard FileManager.default.fileExists(atPath: url.path(percentEncoded: false)) else { return }
+        try FileManager.default.removeItem(at: url)
     }
 }

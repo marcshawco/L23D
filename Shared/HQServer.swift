@@ -13,6 +13,9 @@ enum HQServerEvent: Sendable {
     case stopped(String?)
     case clientConnected(String)
     case rejected(String)
+    /// The code to show; it changes after every use.
+    case pairingCode(String)
+    case paired(String)
     case jobReceiving(HQJobStart, fraction: Double)
     case jobBuilding(HQJobStart, HQProgress)
     case jobFinished(HQJobStart, model: URL)
@@ -21,50 +24,74 @@ enum HQServerEvent: Sendable {
 
 /// Listens on the local network (Bonjour), receives scans, builds them, sends models back.
 final class HQServer: @unchecked Sendable {
-    let pairingCode: String
+    /// The long random key that paired iPhones hold.
+    private let key: Data
     let jobsDirectory: URL
     private let builder: any HQBuilder
     private let onEvent: @Sendable (HQServerEvent) -> Void
     private let queue = DispatchQueue(label: "l23d.hq.server")
     private var listener: NWListener?
     private let registry = HQJobRegistry()
+    private let live = LiveConnections()
 
-    private let guardrail: HQPairingGuard
+    private var pairingListener: NWListener?
+    private(set) var pairingPort: UInt16 = 0
+    private let desk: HQPairingDesk
 
     init(
-        pairingCode: String, jobsDirectory: URL, builder: any HQBuilder,
+        key: Data, jobsDirectory: URL, builder: any HQBuilder,
         maxWrongCodes: Int = HQ.maxWrongCodes, lockout: Duration = HQ.lockout,
         onEvent: @escaping @Sendable (HQServerEvent) -> Void
     ) {
-        self.guardrail = HQPairingGuard(maxWrongCodes: maxWrongCodes, lockout: lockout)
-        self.pairingCode = pairingCode
+        precondition(key.count == HQSecurity.keySize)
+        self.desk = HQPairingDesk(maxWrongCodes: maxWrongCodes, lockout: lockout)
+        self.key = key
         self.jobsDirectory = jobsDirectory
         self.builder = builder
         self.onEvent = onEvent
     }
 
-    /// Starts listening. Returns the port. `serviceName` nil = don't advertise (tests).
+    /// Starts listening: one encrypted port for paired iPhones, one for pairing.
+    /// Returns the encrypted port. `serviceName` nil = don't advertise (tests).
     @discardableResult
     func start(serviceName: String?, port: NWEndpoint.Port = .any) async throws -> UInt16 {
-        // Keepalive notices a device that vanished (walked out of Wi-Fi range) instead of waiting forever.
-        let tcp = NWProtocolTCP.Options()
-        tcp.enableKeepalive = true
-        tcp.keepaliveIdle = 30
-        tcp.keepaliveInterval = 10
-        tcp.keepaliveCount = 3
-        let parameters = NWParameters(tls: nil, tcp: tcp)
-        parameters.includePeerToPeer = true
-        let listener = try NWListener(using: parameters, on: port)
+        let listener = try NWListener(using: HQSecurity.tlsParameters(key: key), on: port)
+        let pairing = try NWListener(using: HQSecurity.pairingParameters(), on: .any)
         if let serviceName {
             listener.service = NWListener.Service(name: serviceName, type: HQ.serviceType)
+            pairing.service = NWListener.Service(name: serviceName, type: HQ.pairingServiceType)
         }
         listener.newConnectionHandler = { [weak self] connection in
             guard let self else { connection.cancel(); return }
-            Task { await self.session(HQConnection(connection)) }
+            Task {
+                let connection = HQConnection(connection)
+                self.live.add(connection)
+                await self.session(connection)
+                self.live.remove(connection)
+            }
+        }
+        pairing.newConnectionHandler = { [weak self] connection in
+            guard let self else { connection.cancel(); return }
+            Task { await self.pair(HQConnection(connection)) }
         }
         self.listener = listener
+        self.pairingListener = pairing
+        do {
+            pairingPort = try await run(pairing)
+            let port = try await run(listener)
+            onEvent(.listening(port: port))
+            onEvent(.pairingCode(await desk.code))
+            return port
+        } catch {
+            listener.cancel()
+            pairing.cancel()
+            throw error
+        }
+    }
+
+    private func run(_ listener: NWListener) async throws -> UInt16 {
         let once = ResumeOnce()
-        let port: UInt16 = try await withCheckedThrowingContinuation { continuation in
+        return try await withCheckedThrowingContinuation { continuation in
             listener.stateUpdateHandler = { [onEvent] state in
                 switch state {
                 case .ready:
@@ -80,70 +107,102 @@ final class HQServer: @unchecked Sendable {
             }
             listener.start(queue: queue)
         }
-        onEvent(.listening(port: port))
-        return port
     }
 
     func stop() {
         listener?.cancel()
         listener = nil
+        pairingListener?.cancel()
+        pairingListener = nil
+        live.cancelAll() // builds keep running; only the connections end
         onEvent(.stopped(nil))
+    }
+
+    // MARK: - Pairing
+
+    var pairingCode: String { get async { await desk.code } }
+
+    func newPairingCode() async {
+        await desk.reset()
+        onEvent(.pairingCode(await desk.code))
+    }
+
+    private func pair(_ connection: HQConnection) async {
+        defer { connection.cancel() }
+        guard await desk.beginUnpaired() else { return }
+        let watchdog = Task {
+            try await Task.sleep(for: HQ.helloTimeout)
+            connection.cancel()
+        }
+        await exchange(on: connection)
+        watchdog.cancel()
+        await desk.endUnpaired()
+    }
+
+    private func exchange(on connection: HQConnection) async {
+        func refuse(_ message: String) async {
+            try? await connection.send(.error, json: HQErrorMessage(message: message))
+            await connection.discardIncoming(for: .seconds(2))
+        }
+        guard (try? await connection.start()) != nil,
+              let start = try? await connection.receiveJSON(.pairStart, as: HQPairStart.self, maxLength: HQ.maxHelloSize) else { return }
+        guard start.version == HQ.protocolVersion else {
+            return await refuse(HQTransferError.wrongVersion.errorDescription!)
+        }
+        let name = String(start.deviceName.prefix(60))
+        let code: String
+        switch await desk.begin() {
+        case .ready(let current):
+            code = current
+        case .busy:
+            return await refuse("Another device is pairing right now. Try again in a moment.")
+        case .lockedOut(let seconds):
+            let minutes = max(1, seconds / 60)
+            onEvent(.rejected("\(name) (too many wrong codes, so pairing is paused for \(minutes) min)"))
+            return await refuse("Too many wrong pairing codes. Wait \(minutes) min, or press New Code in L23D HQ on your Mac.")
+        }
+        var used = false
+        do {
+            try await HQPairingExchange.pairAsMac(on: connection, start: start, code: code, key: key) { used = true }
+            await desk.finish(codeUsed: used, success: true)
+            onEvent(.pairingCode(await desk.code))
+            onEvent(.paired(name))
+        } catch {
+            await desk.finish(codeUsed: used, success: false)
+            onEvent(.pairingCode(await desk.code))
+            if used { onEvent(.rejected(name)) }
+            await refuse((error as? HQPairingError)?.errorDescription ?? HQPairingError.badKey.errorDescription!)
+        }
     }
 
     // MARK: - One client
 
     private func session(_ connection: HQConnection) async {
-        // Only a few devices may be connected without having given the code.
-        guard await guardrail.beginUnpaired() else {
+        // Only a few devices may be connected without having proved they are paired.
+        guard await desk.beginUnpaired() else {
             connection.cancel()
             return
         }
         var unpaired = true
         do {
-            try await connection.start()
-            // The hello must be small and arrive quickly, or the connection is dropped.
+            // The TLS handshake and the hello must be quick, or the connection is dropped.
             let watchdog = Task {
                 try await Task.sleep(for: HQ.helloTimeout)
                 connection.cancel()
             }
-            let hello: HQHello
-            do {
-                hello = try await connection.receiveJSON(.hello, as: HQHello.self, maxLength: HQ.maxHelloSize)
-                watchdog.cancel()
-            } catch {
-                watchdog.cancel()
-                throw error
-            }
+            defer { watchdog.cancel() }
+            try await connection.start() // fails for a device without the key
+            let hello = try await connection.receiveJSON(.hello, as: HQHello.self, maxLength: HQ.maxHelloSize)
+            watchdog.cancel()
+            await desk.endUnpaired()
+            unpaired = false
             guard hello.version == HQ.protocolVersion else {
                 try? await connection.send(.error, json: HQErrorMessage(message: HQTransferError.wrongVersion.errorDescription!))
                 connection.cancel()
-                await guardrail.endUnpaired()
                 return
             }
-            // Too many wrong codes: refuse every code for a while, so the code can't be guessed.
-            let name = String(hello.deviceName.prefix(60))
-            switch await guardrail.check(code: hello.pairingCode, against: pairingCode) {
-            case .accepted:
-                break
-            case .wrong:
-                onEvent(.rejected(name))
-                try? await connection.send(.error, json: HQErrorMessage(message: "Wrong pairing code. Check the code shown in L23D HQ on your Mac."))
-                connection.cancel()
-                await guardrail.endUnpaired()
-                return
-            case .lockedOut(let seconds):
-                onEvent(.rejected("\(name) (too many wrong codes — pairing is paused for \(max(1, seconds / 60)) min)"))
-                try? await connection.send(.error, json: HQErrorMessage(
-                    message: "Too many wrong pairing codes. Wait \(max(1, seconds / 60)) min, or press New Code in L23D HQ on your Mac."
-                ))
-                connection.cancel()
-                await guardrail.endUnpaired()
-                return
-            }
-            await guardrail.endUnpaired()
-            unpaired = false
             try await connection.send(.helloOK, json: HQEmpty())
-            onEvent(.clientConnected(hello.deviceName))
+            onEvent(.clientConnected(String(hello.deviceName.prefix(60))))
 
             while true {
                 let message: (type: HQMessageType?, payload: Data)
@@ -164,7 +223,7 @@ final class HQServer: @unchecked Sendable {
         } catch {
             // Connection-level failure; nothing more to tell the client.
         }
-        if unpaired { await guardrail.endUnpaired() }
+        if unpaired { await desk.endUnpaired() }
         connection.cancel()
     }
 
@@ -302,53 +361,16 @@ final class HQServer: @unchecked Sendable {
     }
 }
 
-/// Stops pairing-code guessing and limits connections that have not paired yet.
-actor HQPairingGuard {
-    enum Verdict: Equatable, Sendable {
-        case accepted
-        case wrong
-        case lockedOut(seconds: Int)
-    }
+/// Open connections, so stopping the server (or unpairing) really ends them.
+final class LiveConnections: @unchecked Sendable {
+    private let lock = NSLock()
+    private var open: [ObjectIdentifier: HQConnection] = [:]
 
-    private let maxWrongCodes: Int
-    private let lockout: Duration
-    private var wrongInARow = 0
-    private var lockedUntil: ContinuousClock.Instant?
-    private var unpaired = 0
-
-    init(maxWrongCodes: Int = HQ.maxWrongCodes, lockout: Duration = HQ.lockout) {
-        self.maxWrongCodes = max(1, maxWrongCodes)
-        self.lockout = lockout
-    }
-
-    /// While locked out, every code is refused — even the right one — so guessing gains nothing.
-    func check(code: String, against expected: String, now: ContinuousClock.Instant = .now) -> Verdict {
-        if let until = lockedUntil {
-            if now < until {
-                return .lockedOut(seconds: Int((until - now).components.seconds) + 1)
-            }
-            lockedUntil = nil
-            wrongInARow = 0
-        }
-        if code == expected {
-            wrongInARow = 0
-            return .accepted
-        }
-        wrongInARow += 1
-        if wrongInARow >= maxWrongCodes {
-            lockedUntil = now + lockout
-        }
-        return .wrong
-    }
-
-    func beginUnpaired() -> Bool {
-        guard unpaired < HQ.maxUnpairedConnections else { return false }
-        unpaired += 1
-        return true
-    }
-
-    func endUnpaired() {
-        unpaired = max(0, unpaired - 1)
+    func add(_ connection: HQConnection) { lock.withLock { open[ObjectIdentifier(connection)] = connection } }
+    func remove(_ connection: HQConnection) { lock.withLock { open[ObjectIdentifier(connection)] = nil } }
+    func cancelAll() {
+        let all = lock.withLock { Array(open.values) }
+        all.forEach { $0.cancel() }
     }
 }
 

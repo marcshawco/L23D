@@ -11,6 +11,7 @@ struct HQSendSheet: View {
     @State private var transfer = HQTransfer()
     @State private var selectedMac: HQMac?
     @State private var pairingCode = ""
+    @State private var isPaired = false
     @State private var detail: HQDetail = .full
     @State private var pending: HQPendingJob?
 
@@ -61,7 +62,7 @@ struct HQSendSheet: View {
                     Label("Get Finished Model", systemImage: "arrow.down.circle")
                         .frame(maxWidth: .infinity)
                 }
-                .disabled(mac(named: pending.macName) == nil || HQPairing.code(for: pending.macName) == nil)
+                .disabled(mac(named: pending.macName) == nil || HQPairing.key(for: pending.macName) == nil)
                 Button("Forget It", role: .destructive) {
                     HQPendingJob.save(nil, for: scan.id)
                     self.pending = nil
@@ -86,7 +87,8 @@ struct HQSendSheet: View {
             ForEach(browser.macs) { mac in
                 Button {
                     selectedMac = mac
-                    pairingCode = HQPairing.code(for: mac.name) ?? ""
+                    pairingCode = ""
+                    isPaired = HQPairing.key(for: mac.name) != nil
                 } label: {
                     HStack {
                         Label(mac.name, systemImage: "desktopcomputer")
@@ -105,15 +107,20 @@ struct HQSendSheet: View {
             Text("Open L23D HQ on your Mac. Both devices must be on the same Wi-Fi.")
         }
 
-        if selectedMac != nil {
+        if selectedMac != nil, isPaired {
             Section {
-                TextField("6-digit code", text: $pairingCode)
+                Label("Paired. Photos and models are encrypted.", systemImage: "lock.fill")
+                    .foregroundStyle(.secondary)
+            }
+        } else if selectedMac != nil {
+            Section {
+                TextField("8-digit code", text: $pairingCode)
                     .keyboardType(.numberPad)
                     .textContentType(.oneTimeCode)
             } header: {
                 Text("Pairing code")
             } footer: {
-                Text("Shown in the L23D HQ window on your Mac. Saved after the first time.")
+                Text("Shown in the L23D HQ window on your Mac. You only do this once.")
             }
         }
 
@@ -138,7 +145,7 @@ struct HQSendSheet: View {
                 Label("Send \(scan.imageCount > 0 ? "\(scan.imageCount) Photos" : "Photos")", systemImage: "paperplane")
                     .frame(maxWidth: .infinity)
             }
-            .disabled(selectedMac == nil || pairingCode.count < 6)
+            .disabled(selectedMac == nil || (!isPaired && codeDigits.count != HQSecurity.codeLength))
         } footer: {
             if case .failed(let message) = transfer.phase {
                 Text(message).foregroundStyle(.red)
@@ -153,7 +160,7 @@ struct HQSendSheet: View {
             VStack(alignment: .leading, spacing: 10) {
                 switch transfer.phase {
                 case .connecting:
-                    Label("Connecting to \(selectedMac?.name ?? "Mac")…", systemImage: "wifi")
+                    Label("Connecting to \(selectedMac?.name ?? "Mac")…", systemImage: "lock.fill")
                     ProgressView()
                 case .uploading(let fraction):
                     Label("Sending photos", systemImage: "arrow.up.circle")
@@ -181,6 +188,11 @@ struct HQSendSheet: View {
         browser.macs.first { $0.name == name }
     }
 
+    /// The typed code without spaces.
+    private var codeDigits: String {
+        pairingCode.filter { ("0"..."9").contains($0) }
+    }
+
     private var isFailed: Bool {
         if case .failed = transfer.phase { true } else { false }
     }
@@ -189,21 +201,19 @@ struct HQSendSheet: View {
 
     private func send() async {
         guard let mac = selectedMac else { return }
-        let code = pairingCode.trimmingCharacters(in: .whitespaces)
+        guard let key = await pairedKey(for: mac) else { return }
         await transfer.run(
             folder: scan.folder, scanName: scan.name, mode: scan.mode, detail: detail,
-            endpoint: mac.endpoint, pairingCode: code, destination: scan.folder.hqModelFile
+            endpoint: mac.endpoint, key: key, destination: scan.folder.hqModelFile
         )
+        noteResult(mac: mac)
         switch transfer.phase {
         case .done:
-            HQPairing.save(code, for: mac.name)
             HQPendingJob.save(nil, for: scan.id)
             pending = nil
-        case .failed(let message):
-            if message.contains("pairing code") { HQPairing.forget(mac.name) }
+        case .failed:
             // Photos made it over, so the Mac keeps building: remember the job to fetch later.
             if let jobID = transfer.sentJobID {
-                HQPairing.save(code, for: mac.name)
                 let job = HQPendingJob(jobID: jobID, macName: mac.name, detail: detail)
                 HQPendingJob.save(job, for: scan.id)
                 pending = job
@@ -213,11 +223,31 @@ struct HQSendSheet: View {
         }
     }
 
+    /// The saved key, or a new one from pairing with the typed code.
+    private func pairedKey(for mac: HQMac) async -> Data? {
+        if isPaired, let key = HQPairing.key(for: mac.name) { return key }
+        let key = await transfer.pair(endpoint: mac.pairingEndpoint, code: codeDigits)
+        pairingCode = "" // codes work once
+        guard let key else { return nil }
+        isPaired = HQPairing.save(key, for: mac.name)
+        return key
+    }
+
+    /// Asks for a code again if the Mac no longer accepts our key.
+    private func noteResult(mac: HQMac) {
+        if transfer.needsPairing {
+            isPaired = false
+            selectedMac = mac
+        }
+    }
+
     private func fetchPending(_ job: HQPendingJob) async {
-        guard let mac = mac(named: job.macName), let code = HQPairing.code(for: job.macName) else { return }
+        guard let mac = mac(named: job.macName), let key = HQPairing.key(for: job.macName) else { return }
         selectedMac = mac
+        isPaired = true
         detail = job.detail
-        await transfer.fetch(jobID: job.jobID, endpoint: mac.endpoint, pairingCode: code, destination: scan.folder.hqModelFile)
+        await transfer.fetch(jobID: job.jobID, endpoint: mac.endpoint, key: key, destination: scan.folder.hqModelFile)
+        noteResult(mac: mac)
         switch transfer.phase {
         case .done:
             HQPendingJob.save(nil, for: scan.id)

@@ -6,6 +6,7 @@
 	<key>NSBonjourServices</key>
 	<array>
 		<string>_l23d-hq._tcp</string>
+		<string>_l23d-pair._tcp</string>
 	</array>
 </dict>
 </plist>
