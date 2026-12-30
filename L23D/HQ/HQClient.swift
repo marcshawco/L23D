@@ -26,9 +26,8 @@ final class HQBrowser {
 
     func start() {
         guard browser == nil else { return }
-        let parameters = NWParameters.tcp
-        parameters.includePeerToPeer = true
-        let browser = NWBrowser(for: .bonjour(type: HQ.serviceType, domain: nil), using: parameters)
+        // Same Wi-Fi only: peer-to-peer stays off (see HQSecurity).
+        let browser = NWBrowser(for: .bonjour(type: HQ.serviceType, domain: nil), using: .tcp)
         browser.browseResultsChangedHandler = { [weak self] results, _ in
             let found = results.compactMap { result -> HQMac? in
                 if case .service(let name, _, _, _) = result.endpoint {
@@ -138,11 +137,14 @@ final class HQTransfer {
     /// The model that arrived is the lighter copy; the full one is on the Mac.
     private(set) var isPhoneCopy = false
     @ObservationIgnored private var connection: HQConnection?
+    @ObservationIgnored private var stopReason: String?
 
     /// Runs the whole round trip. On success the model is at `destination`.
+    /// `onSent` runs once the Mac has every photo: from then on, the model can be fetched later.
     func run(
         folder: ScanFolder, scanName: String, mode: ScanMode, detail: HQDetail,
-        endpoint: NWEndpoint, key: Data, destination: URL, deviceName: String = UIDevice.current.name
+        endpoint: NWEndpoint, key: Data, destination: URL, deviceName: String = UIDevice.current.name,
+        onSent: @MainActor (UUID) -> Void = { _ in }
     ) async {
         sentJobID = nil
         await session(endpoint: endpoint, key: key, deviceName: deviceName) { connection in
@@ -165,6 +167,7 @@ final class HQTransfer {
             }
             try await connection.send(.jobEnd)
             self.sentJobID = job.jobID
+            onSent(job.jobID)
             self.phase = .building(0, "Waiting for the Mac")
             try await self.receiveResult(on: connection, destination: destination)
         }
@@ -221,6 +224,7 @@ final class HQTransfer {
     ) async {
         phase = .connecting
         needsPairing = false
+        stopReason = nil
         let connection = HQConnection(NWConnection(to: endpoint, using: HQSecurity.tlsParameters(key: key)))
         let watchdog = Self.watchdog(for: connection)
         self.connection = connection
@@ -241,7 +245,7 @@ final class HQTransfer {
             phase = .failed("This Mac doesn't recognize this iPhone. Type the pairing code shown in L23D HQ to pair again.")
         } catch {
             let message = (error as? LocalizedError)?.errorDescription ?? error.localizedDescription
-            phase = .failed(message)
+            phase = .failed(stopReason ?? message)
         }
     }
 
@@ -272,6 +276,7 @@ final class HQTransfer {
                 }
                 try FileManager.default.moveItem(at: temporary, to: destination)
                 isPhoneCopy = header.isPhoneCopy ?? false
+                PartialModel.mark(header.isPartial ?? false, destination)
                 phase = .done(destination)
                 return
             default:
@@ -280,7 +285,9 @@ final class HQTransfer {
         }
     }
 
-    func cancel() {
+    /// `reason` is shown instead of the connection error.
+    func cancel(reason: String? = nil) {
+        stopReason = reason
         connection?.cancel()
     }
 }

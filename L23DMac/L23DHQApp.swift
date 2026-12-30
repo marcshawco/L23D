@@ -31,16 +31,26 @@ struct HQJobRow: Identifiable, Equatable {
         case makingScene
         case done(model: URL, scene: BlenderSceneMaker.Result?, note: String?)
         case failed(String)
+
+        var isActive: Bool {
+            switch self {
+            case .receiving, .building, .makingScene: true
+            case .done, .failed: false
+            }
+        }
     }
 
     enum Source: Equatable {
         case iPhone
         case folder
+        /// A finished model that only needed a Blender scene.
+        case model
     }
 
+    /// Also the name of the job's folder.
     let id: UUID
     let name: String
-    let detail: HQDetail
+    let detail: HQDetail?
     let source: Source
     let started: Date
     var status: Status
@@ -58,11 +68,20 @@ final class HQServerModel {
     private(set) var lastClient: String?
     private(set) var jobs: [HQJobRow] = []
     private(set) var blenderURL: URL? = BlenderSceneMaker.findBlender()
+    /// How long photos stay on this Mac after a build.
+    var keepPhotos: PhotoCleanup.Keep {
+        didSet {
+            UserDefaults.standard.set(keepPhotos.rawValue, forKey: "keepPhotos")
+            cleanUp()
+        }
+    }
     @ObservationIgnored private var server: HQServer?
     /// Looks Blender up for every build, so installing it doesn't need a restart.
     @ObservationIgnored private let builder = PhotogrammetryBuilder {
         await MainActor.run { BlenderSceneMaker.findBlender() }
     }
+
+    private static let maxRows = 50
 
     nonisolated static let jobsDirectory: URL = {
         let url = URL.applicationSupportDirectory.appending(path: "L23D HQ/Jobs", directoryHint: .isDirectory)
@@ -70,11 +89,33 @@ final class HQServerModel {
         return url
     }()
 
+    /// What iPhones on the network see. Not the Mac's own name, which often has a person's name in it.
+    /// The letters at the end tell two Macs apart and stay the same, because iPhones pair by name.
+    let serviceName: String
+
     init() {
-        UserDefaults.standard.removeObject(forKey: "pairingCode") // plain-text code from before v0.11
+        let defaults = UserDefaults.standard
+        defaults.removeObject(forKey: "pairingCode") // plain-text code from before v0.11
+        keepPhotos = defaults.string(forKey: "keepPhotos").flatMap(PhotoCleanup.Keep.init) ?? .week
+        let tag = defaults.string(forKey: "macTag") ?? String((0..<4).map { _ in "ABCDEFGHJKLMNPQRSTUVWXYZ23456789".randomElement()! })
+        defaults.set(tag, forKey: "macTag")
+        serviceName = "L23D HQ \(tag)"
+        Task { [weak self] in
+            while let self {
+                self.cleanUp()
+                try? await Task.sleep(for: .seconds(3600))
+            }
+        }
     }
 
-    var serviceName: String { Host.current().localizedName ?? "Mac" }
+    /// Deletes photos that are past their time. Models and Blender scenes stay.
+    private func cleanUp() {
+        let active = Set(jobs.filter(\.status.isActive).map(\.id))
+        let keep = keepPhotos
+        Task.detached(priority: .utility) {
+            PhotoCleanup.sweep(jobs: Self.jobsDirectory, keep: keep, active: active)
+        }
+    }
 
     func start() async {
         guard server == nil else { return }
@@ -124,16 +165,37 @@ final class HQServerModel {
         jobs.insert(HQJobRow(id: id, name: folder.lastPathComponent, detail: detail, source: .folder, started: .now, status: .building(0, "Copying photos")), at: 0)
         Task {
             do {
-                let output = try await LocalBuild.run(photos: folder, detail: detail, jobsDirectory: Self.jobsDirectory, blender: blenderURL) { progress in
+                let output = try await LocalBuild.run(photos: folder, detail: detail, jobsDirectory: Self.jobsDirectory, jobID: id, blender: blenderURL) { progress in
                     Task { @MainActor in
                         self.update(id, status: Self.status(for: progress))
                     }
                 }
-                update(id, status: .done(model: output.model, scene: output.scene, note: output.sceneError))
+                update(id, status: .done(model: output.model, scene: output.scene, note: Self.note(output.model, output.sceneError)))
             } catch {
                 update(id, status: .failed((error as? LocalizedError)?.errorDescription ?? error.localizedDescription))
             }
         }
+    }
+
+    /// Makes a Blender scene from a model or Blender kit the user already has.
+    func makeScene(from file: URL) {
+        let id = UUID()
+        jobs.insert(HQJobRow(id: id, name: file.deletingPathExtension().lastPathComponent, detail: nil, source: .model, started: .now, status: .building(0, "Opening the model")), at: 0)
+        Task.detached { [blenderURL] in
+            do {
+                let output = try await ModelScene.run(file: file, jobsDirectory: Self.jobsDirectory, jobID: id, blender: blenderURL) { progress in
+                    Task { @MainActor in self.update(id, status: Self.status(for: progress)) }
+                }
+                await self.update(id, status: .done(model: output.model, scene: output.scene, note: nil))
+            } catch {
+                await self.update(id, status: .failed((error as? LocalizedError)?.errorDescription ?? error.localizedDescription))
+            }
+        }
+    }
+
+    private static func note(_ model: URL, _ problem: String?) -> String? {
+        let notes = [PartialModel.isMarked(model) ? PartialModel.warning : nil, problem].compactMap { $0 }
+        return notes.isEmpty ? nil : notes.joined(separator: "\n")
     }
 
     func refreshBlender() {
@@ -180,8 +242,8 @@ final class HQServerModel {
         case .jobBuilding(let job, let progress):
             upsert(job, status: Self.status(for: progress))
         case .jobFinished(let job, let model):
-            let outcome = builder.sceneOutcome(for: model)
-            update(job.jobID, status: .done(model: model, scene: outcome.scene, note: outcome.problem))
+            let outcome = builder.takeSceneOutcome(for: model)
+            update(job.jobID, status: .done(model: model, scene: outcome.scene, note: Self.note(model, outcome.problem)))
         case .jobFailed(let job, let message):
             upsert(job, status: .failed(message))
         }
@@ -200,9 +262,16 @@ final class HQServerModel {
     }
 
     private func update(_ id: UUID, status: HQJobRow.Status) {
-        if let index = jobs.firstIndex(where: { $0.id == id }) {
-            jobs[index].status = status
+        guard let index = jobs.firstIndex(where: { $0.id == id }) else { return }
+        // Progress can arrive just after the end; a finished job stays finished.
+        guard jobs[index].status.isActive || !status.isActive else { return }
+        jobs[index].status = status
+        guard !status.isActive else { return }
+        // Keep the list short: drop the oldest finished jobs (their files stay in the jobs folder).
+        while jobs.count > Self.maxRows, let oldest = jobs.lastIndex(where: { !$0.status.isActive }) {
+            jobs.remove(at: oldest)
         }
+        cleanUp()
     }
 }
 

@@ -3,31 +3,57 @@ import SwiftUI
 
 @main
 struct L23DApp: App {
-    private let container: ModelContainer
-    @State private var reconstruction: ReconstructionCenter
+    @State private var library = ScanLibrary()
     @State private var systemStatus = SystemStatus()
     @Environment(\.scenePhase) private var scenePhase
 
-    init() {
-        let container: ModelContainer
-        do {
-            container = try ModelContainer(for: Scan.self)
-        } catch {
-            fatalError("Couldn't open the scan library: \(error)")
-        }
-        self.container = container
-        _reconstruction = State(initialValue: ReconstructionCenter(container: container))
-    }
-
     var body: some Scene {
         WindowGroup {
-            RootView()
-                .environment(reconstruction)
-                .environment(systemStatus)
-                .onChange(of: scenePhase) { _, phase in
-                    if phase == .active { systemStatus.refresh() }
+            Group {
+                switch library.state {
+                case .ready(let container, let reconstruction):
+                    RootView()
+                        .environment(reconstruction)
+                        .environment(systemStatus)
+                        .modelContainer(container)
+                case .failed(let message):
+                    LibraryProblemView(library: library, message: message)
+                case .rebuilding:
+                    ProgressView("Rebuilding your library…")
                 }
+            }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .active {
+                    systemStatus.refresh()
+                } else {
+                    library.backUp()
+                }
+            }
         }
-        .modelContainer(container)
+    }
+}
+
+/// Shown instead of crashing when the library file can't be opened.
+struct LibraryProblemView: View {
+    let library: ScanLibrary
+    let message: String
+    @State private var confirmRebuild = false
+
+    var body: some View {
+        ContentUnavailableView {
+            Label("Your library didn't open", systemImage: "exclamationmark.triangle")
+        } description: {
+            Text("Your photos and 3D models are still on this iPhone. Try again first. If that doesn't work, L23D can rebuild the list of scans from them.")
+            Text(message).font(.footnote)
+        } actions: {
+            Button("Try Again") { library.open() }
+                .buttonStyle(.borderedProminent)
+            Button("Rebuild Library") { confirmRebuild = true }
+        }
+        .confirmationDialog("Rebuild the library?", isPresented: $confirmRebuild, titleVisibility: .visible) {
+            Button("Rebuild Library") { Task { await library.rebuild() } }
+        } message: {
+            Text("No photos or models are deleted. Some scan names may go back to the date they were made.")
+        }
     }
 }

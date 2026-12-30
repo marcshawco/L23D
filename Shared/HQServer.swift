@@ -368,7 +368,7 @@ final class HQServer: @unchecked Sendable {
         let copy = PhoneCopy.existing(for: model)
         let file = copy ?? model
         let size = (try? file.resourceValues(forKeys: [.fileSizeKey]).fileSize).flatMap { $0 } ?? 0
-        try await connection.send(.resultHeader, json: HQResultHeader(size: Int64(size), isPhoneCopy: copy != nil))
+        try await connection.send(.resultHeader, json: HQResultHeader(size: Int64(size), isPhoneCopy: copy != nil, isPartial: PartialModel.isMarked(model)))
         try await connection.sendFile(.resultData, url: file)
     }
 }
@@ -394,8 +394,25 @@ actor HQJobRegistry {
     }
 
     private var entries: [UUID: Entry] = [:]
+    private var finished: [UUID] = []
+    private let maxFinished: Int
 
-    func add(_ id: UUID, _ entry: Entry) { entries[id] = entry }
+    init(maxFinished: Int = 20) { self.maxFinished = maxFinished }
+
+    func add(_ id: UUID, _ entry: Entry) {
+        entries[id] = entry
+        Task {
+            _ = await entry.build.result
+            finish(id)
+        }
+    }
+
+    /// Keeps only the newest finished builds. Older models are still found on disk.
+    private func finish(_ id: UUID) {
+        finished.append(id)
+        while finished.count > maxFinished { entries[finished.removeFirst()] = nil }
+    }
+
     func entry(_ id: UUID) -> Entry? { entries[id] }
 }
 

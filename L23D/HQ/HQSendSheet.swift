@@ -14,6 +14,7 @@ struct HQSendSheet: View {
     @State private var isPaired = false
     @State private var detail: HQDetail = .full
     @State private var pending: HQPendingJob?
+    @State private var background: BackgroundBuildTask?
 
     var body: some View {
         NavigationStack {
@@ -45,6 +46,7 @@ struct HQSendSheet: View {
             }
             .onChange(of: transfer.phase) { _, phase in
                 UIApplication.shared.isIdleTimerDisabled = phase.isActive
+                updateBackground(phase)
                 if case .done = phase { Task { await adoptHQModel() } }
             }
         }
@@ -150,7 +152,7 @@ struct HQSendSheet: View {
             if case .failed(let message) = transfer.phase {
                 Text(message).foregroundStyle(.red)
             } else {
-                Text("Keep L23D open on your iPhone until the model comes back. Building can take several minutes.")
+                Text("Building can take several minutes. You can switch apps, but keeping L23D open is the safest: iOS may pause it.")
             }
         }
     }
@@ -207,22 +209,22 @@ struct HQSendSheet: View {
     private func send() async {
         guard let mac = selectedMac else { return }
         guard let key = await pairedKey(for: mac) else { return }
+        beginBackground()
         await transfer.run(
             folder: scan.folder, scanName: scan.name, mode: scan.mode, detail: detail,
             endpoint: mac.endpoint, key: key, destination: scan.folder.hqModelFile
-        )
+        ) { jobID in
+            // From here on the Mac keeps building: remember the job, even if the app gets closed.
+            HQPendingJob.save(HQPendingJob(jobID: jobID, macName: mac.name, detail: detail), for: scan.id)
+        }
+        endBackground()
         noteResult(mac: mac)
         switch transfer.phase {
         case .done:
             HQPendingJob.save(nil, for: scan.id)
             pending = nil
         case .failed:
-            // Photos made it over, so the Mac keeps building: remember the job to fetch later.
-            if let jobID = transfer.sentJobID {
-                let job = HQPendingJob(jobID: jobID, macName: mac.name, detail: detail)
-                HQPendingJob.save(job, for: scan.id)
-                pending = job
-            }
+            if transfer.sentJobID != nil { pending = HQPendingJob.load(for: scan.id) }
         default:
             break
         }
@@ -251,7 +253,9 @@ struct HQSendSheet: View {
         selectedMac = mac
         isPaired = true
         detail = job.detail
+        beginBackground()
         await transfer.fetch(jobID: job.jobID, endpoint: mac.endpoint, key: key, destination: scan.folder.hqModelFile)
+        endBackground()
         noteResult(mac: mac)
         switch transfer.phase {
         case .done:
@@ -263,6 +267,33 @@ struct HQSendSheet: View {
         default:
             break
         }
+    }
+
+    // MARK: - Background
+
+    /// Asks iOS to keep the transfer going if the user switches apps.
+    private func beginBackground() {
+        let task = BackgroundBuildTask(title: "Building on your Mac")
+        task.begin(scanName: scan.name) { [transfer] in
+            transfer.cancel(reason: transfer.sentJobID == nil
+                ? "iOS paused L23D before every photo was sent. Send them again and keep L23D open."
+                : "iOS paused L23D, but your Mac keeps building. Tap Get Finished Model to pick it up.")
+        }
+        background = task
+    }
+
+    private func updateBackground(_ phase: HQTransfer.Phase) {
+        switch phase {
+        case .uploading(let fraction): background?.update(fraction: fraction * 0.3, stage: "Sending photos")
+        case .building(let fraction, let stage): background?.update(fraction: 0.3 + fraction * 0.6, stage: stage)
+        case .downloading(let fraction): background?.update(fraction: 0.9 + fraction * 0.1, stage: "Getting the model")
+        default: break
+        }
+    }
+
+    private func endBackground() {
+        if case .done = transfer.phase { background?.end(success: true) } else { background?.end(success: false) }
+        background = nil
     }
 
     /// Switch the scan to the HQ model and refresh its facts and thumbnail.

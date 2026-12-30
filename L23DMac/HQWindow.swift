@@ -1,5 +1,6 @@
 import AppKit
 import SwiftUI
+import UniformTypeIdentifiers
 
 /// Main window: status, pairing code, Blender status, and the job list.
 struct HQWindow: View {
@@ -19,16 +20,29 @@ struct HQWindow: View {
                     Text("On your iPhone, open a scan in L23D, tap •••, then Build HQ on Mac. Or build from a folder of photos taken with any camera.")
                 } actions: {
                     Button("Build from Photos Folder…") { showFolderBuild = true }
+                    Button("Make Scene from Model…") { chooseModel() }
                 }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
             } else {
                 List(model.jobs) { job in
                     JobRowView(job: job)
                 }
                 .listStyle(.inset)
             }
+            Divider()
+            photosBar
         }
         .padding(20)
+        .dropDestination(for: URL.self) { urls, _ in
+            let models = urls.filter { ModelScene.fileExtensions.contains($0.pathExtension.lowercased()) }
+            models.forEach(model.makeScene)
+            return !models.isEmpty
+        }
         .toolbar {
+            ToolbarItem {
+                Button("Make Scene from Model…", systemImage: "cube") { chooseModel() }
+                    .help("Make a Blender scene from a .usdz, a .glb or a Blender kit from your iPhone")
+            }
             ToolbarItem {
                 Button("Build from Photos Folder…", systemImage: "folder.badge.plus") { showFolderBuild = true }
             }
@@ -44,6 +58,26 @@ struct HQWindow: View {
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             model.refreshBlender()
         }
+    }
+
+    private var photosBar: some View {
+        @Bindable var model = model
+        return HStack {
+            Picker("Delete photos from this Mac:", selection: $model.keepPhotos) {
+                ForEach(PhotoCleanup.Keep.allCases) { Text($0.title).tag($0) }
+            }
+            .fixedSize()
+            Text("Only L23D HQ's own copies. Models and Blender scenes stay.")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+    }
+
+    private func chooseModel() {
+        let panel = NSOpenPanel()
+        panel.message = "Choose a .usdz or .glb model, or a Blender kit (.zip) from L23D."
+        panel.allowedContentTypes = ModelScene.fileExtensions.compactMap { UTType(filenameExtension: $0) }
+        if panel.runModal() == .OK, let file = panel.url { model.makeScene(from: file) }
     }
 
     private var header: some View {
@@ -110,7 +144,7 @@ private struct JobRowView: View {
             preview
             VStack(alignment: .leading, spacing: 4) {
                 Text(job.name).font(.headline)
-                Text("\(job.detail.title) detail · \(job.source == .iPhone ? "from iPhone" : "from folder") · \(job.started.formatted(date: .omitted, time: .shortened))")
+                Text("\(origin) · \(job.started.formatted(date: .omitted, time: .shortened))")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 statusView
@@ -118,6 +152,14 @@ private struct JobRowView: View {
             Spacer()
         }
         .padding(.vertical, 4)
+    }
+
+    private var origin: String {
+        switch job.source {
+        case .iPhone: "\(job.detail?.title ?? "") detail · from iPhone"
+        case .folder: "\(job.detail?.title ?? "") detail · from folder"
+        case .model: "Blender scene from a model"
+        }
     }
 
     @ViewBuilder
@@ -164,7 +206,7 @@ private struct JobRowView: View {
                 Text("\(triangles.formatted()) triangles").font(.caption).foregroundStyle(.secondary)
             }
             if let note {
-                Text(note).font(.caption).foregroundStyle(.orange).lineLimit(2)
+                Text(note).font(.caption).foregroundStyle(.orange).lineLimit(4)
             }
         case .failed(let message):
             Label(message, systemImage: "xmark.octagon.fill")

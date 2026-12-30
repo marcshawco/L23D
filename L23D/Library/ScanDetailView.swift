@@ -31,6 +31,13 @@ struct ScanDetailView: View {
 
                 statusSection
 
+                if scan.status == .ready, PartialModel.isMarked(scan.folder.activeModelFile) {
+                    Label(PartialModel.warning, systemImage: "exclamationmark.triangle")
+                        .font(.callout)
+                        .foregroundStyle(.orange)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                }
+
                 if let report {
                     VStack(alignment: .leading, spacing: 12) {
                         Text("Scan check").font(.headline)
@@ -237,6 +244,7 @@ struct ScanDetailView: View {
     private func usePhoneModel() async {
         let folder = scan.folder
         try? FileManager.default.removeItem(at: folder.hqModelFile)
+        PartialModel.mark(false, folder.hqModelFile)
         scan.hqDetail = nil
         scan.isPhoneCopy = nil
         if let stats = try? await ModelInspector.stats(for: folder.modelFile) {

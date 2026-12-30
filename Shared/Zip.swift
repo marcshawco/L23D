@@ -15,8 +15,7 @@ struct ZipWriter {
         self.alignment = max(1, alignment)
     }
 
-    /// - Parameter executable: mark the file runnable (e.g. a .command script) when unzipped on a Mac.
-    mutating func add(name: String, data: Data, executable: Bool = false) {
+    mutating func add(name: String, data: Data) {
         let nameBytes = Data(name.utf8)
         let crc = CRC32.checksum(data)
         let localHeaderOffset = UInt32(output.count)
@@ -64,8 +63,7 @@ struct ZipWriter {
         centralDirectory.appendLE(UInt16(0))  // comment length
         centralDirectory.appendLE(UInt16(0))  // disk number
         centralDirectory.appendLE(UInt16(0))  // internal attributes
-        let mode: UInt32 = executable ? 0o100755 : 0o100644
-        centralDirectory.appendLE(mode << 16)  // external attributes: Unix file mode
+        centralDirectory.appendLE(UInt32(0o100644) << 16)  // external attributes: Unix file mode
         centralDirectory.appendLE(localHeaderOffset)
         centralDirectory.append(nameBytes)
 

@@ -10,7 +10,7 @@ struct ExportOptions: Sendable, Equatable {
         var fileExtension: String { (self == .obj || self == .blender) ? "zip" : rawValue }
         var help: String {
             switch self {
-            case .blender: "Photoreal Blender kit (.zip): the model plus a script that sets up Cycles lighting, a shadow floor and a camera. On a Mac, double-click “Open in Blender”."
+            case .blender: "Photoreal Blender kit (.zip): the model plus a script that sets up Cycles lighting, a shadow floor and a camera. On your Mac, drop the .zip onto the L23D HQ window."
             case .glb: "Best for Unity, Godot, Unreal, Blender and the web. One file with the textures inside."
             case .obj: "Works almost everywhere. Comes as a .zip with the model, its material, and textures."
             case .usdz: "Apple's format. Best for AR Quick Look, Reality Composer, and Blender 4+."
@@ -209,7 +209,8 @@ enum ExportService {
     }
 }
 
-/// "Blender kit": model.glb + the photoreal scene script + a double-click launcher for Mac.
+/// "Blender kit": model.glb + the photoreal scene script. L23D HQ on the Mac turns it into a scene.
+/// No double-click launcher: opening one means clicking past a macOS security warning, a bad habit.
 enum BlenderKit {
     static func zipData(glb: Data, name: String) throws -> Data {
         guard let scriptURL = Bundle.main.url(forResource: "l23d_scene", withExtension: "py") else {
@@ -218,40 +219,24 @@ enum BlenderKit {
         var zip = ZipWriter(alignment: 4)
         zip.add(name: "model.glb", data: glb)
         zip.add(name: "l23d_scene.py", data: try Data(contentsOf: scriptURL))
-        zip.add(name: "Open in Blender.command", data: Data(launcher.utf8), executable: true)
         zip.add(name: "README.txt", data: Data(readme(name: name).utf8))
         return zip.finish()
     }
-
-    static let launcher = """
-    #!/bin/bash
-    # Builds a photoreal Blender scene from model.glb, then opens it.
-    cd "$(dirname "$0")"
-    BLENDER="/Applications/Blender.app/Contents/MacOS/Blender"
-    [ -x "$BLENDER" ] || BLENDER="$HOME/Applications/Blender.app/Contents/MacOS/Blender"
-    if [ ! -x "$BLENDER" ]; then
-      echo "Blender isn't installed. Get it free from https://www.blender.org/download/"
-      read -n 1 -p "Press any key to close."
-      exit 1
-    fi
-    echo "Setting up the scene in Blender (about a minute)…"
-    "$BLENDER" -b --factory-startup --python l23d_scene.py -- --model model.glb --out scene.blend --render preview.png || { read -n 1 -p "Something went wrong. Press any key."; exit 1; }
-    open -a "${BLENDER%/Contents/MacOS/Blender}" scene.blend
-
-    """
 
     static func readme(name: String) -> String {
         """
         \(name) — exported by L23D
 
-        On a Mac with Blender installed:
-          Double-click "Open in Blender.command". It makes scene.blend (photoreal Cycles setup:
-          HDRI lighting, soft key light, shadow floor, framed camera) and opens it.
-          If macOS blocks it, right-click it, choose Open, then Open again.
+        On a Mac with Blender and L23D HQ:
+          Drag this kit (the .zip, or model.glb) onto the L23D HQ window. It makes a photoreal scene
+          (Cycles, HDRI lighting, soft key light, shadow floor, framed camera).
+          Then click Open in Blender.
 
-        Any computer, by hand:
+        Any computer, by hand (run this in the kit's folder):
           blender -b --factory-startup --python l23d_scene.py -- --model model.glb --out scene.blend
           or in Blender: File > Import > glTF 2.0 > model.glb
+
+        l23d_scene.py is a program. Only run it from a kit you made yourself.
 
         Model: meters, Y-up glTF (Blender imports it Z-up), PBR textures inside the .glb.
         """

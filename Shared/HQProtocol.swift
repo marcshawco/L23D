@@ -160,6 +160,8 @@ struct HQResultHeader: Codable, Sendable {
     var size: Int64
     /// True when this is the lighter copy and the full model stays on the Mac (see `PhoneCopy`).
     var isPhoneCopy: Bool?
+    /// True when some photos didn't fit together (see `PartialModel`).
+    var isPartial: Bool?
 }
 
 struct HQEmpty: Codable, Sendable {}

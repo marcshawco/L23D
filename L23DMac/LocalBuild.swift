@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 /// the command line:
 ///
 ///     L23DHQ.app/Contents/MacOS/L23DHQ --build <photos-folder> [--detail full] [--out <folder>]
+///     L23DHQ.app/Contents/MacOS/L23DHQ --scene <model or kit> [--out <folder>]
 enum LocalBuild {
     static let photoExtensions: Set<String> = ["jpg", "jpeg", "heic", "heif", "png", "tif", "tiff"]
 
@@ -30,10 +31,9 @@ enum LocalBuild {
     }
 
     static func run(
-        photos source: URL, detail: HQDetail, jobsDirectory: URL, name: String? = nil, blender: URL?,
+        photos source: URL, detail: HQDetail, jobsDirectory: URL, jobID: UUID = UUID(), name: String? = nil, blender: URL?,
         progress: @escaping @Sendable (HQProgress) -> Void
     ) async throws -> Output {
-        let jobID = UUID()
         let (folder, count) = try prepare(photos: source, jobsDirectory: jobsDirectory, jobID: jobID)
         guard count >= 10 else {
             throw HQErrorMessage(message: "Found \(count) photos in that folder. Use at least 20 (50–200 is best), all around the subject.")
@@ -44,21 +44,22 @@ enum LocalBuild {
         )
         let builder = PhotogrammetryBuilder { blender }
         let model = try await builder.build(job: job, folder: folder, progress: progress)
-        let outcome = builder.sceneOutcome(for: model)
+        let outcome = builder.takeSceneOutcome(for: model)
         return Output(folder: folder, model: model, scene: outcome.scene, sceneError: outcome.problem)
     }
 
     // MARK: - Command line
 
-    /// Returns an exit code if the app was started with `--build`, else nil (normal app launch).
+    /// Returns an exit code if the app was started with `--build` or `--scene`, else nil (normal app launch).
     static func runFromCommandLineIfRequested() -> Int32? {
         let args = CommandLine.arguments
-        guard let index = args.firstIndex(of: "--build"), index + 1 < args.count else { return nil }
-        let source = URL(fileURLWithPath: args[index + 1])
         func value(_ flag: String) -> String? {
             guard let i = args.firstIndex(of: flag), i + 1 < args.count else { return nil }
             return args[i + 1]
         }
+        let photos = value("--build").map { URL(fileURLWithPath: $0) }
+        let model = value("--scene").map { URL(fileURLWithPath: $0) }
+        guard photos != nil || model != nil else { return nil }
         let detail = value("--detail").flatMap(HQDetail.init(rawValue:)) ?? .full
         let jobs = value("--out").map { URL(fileURLWithPath: $0) } ?? HQServerModel.jobsDirectory
 
@@ -69,9 +70,14 @@ enum LocalBuild {
         let code = ExitCode()
         Task.detached {
             do {
-                let output = try await run(photos: source, detail: detail, jobsDirectory: jobs, blender: blender) { progress in
+                let report: @Sendable (HQProgress) -> Void = { progress in
                     print(String(format: "progress %3.0f%% %@", progress.fraction * 100, progress.stage))
                     fflush(stdout)
+                }
+                let output = if let photos {
+                    try await run(photos: photos, detail: detail, jobsDirectory: jobs, blender: blender, progress: report)
+                } else {
+                    try await ModelScene.run(file: model!, jobsDirectory: jobs, blender: blender, progress: report)
                 }
                 var result: [String: Any] = ["model": output.model.path(percentEncoded: false)]
                 if let scene = output.scene {
@@ -81,6 +87,7 @@ enum LocalBuild {
                     result["lightMap"] = scene.hasLightMap
                     result["device"] = scene.device ?? NSNull()
                 }
+                if PartialModel.isMarked(output.model) { result["partial"] = true }
                 if let error = output.sceneError { result["blenderError"] = error }
                 let json = try JSONSerialization.data(withJSONObject: result, options: [.sortedKeys])
                 print("L23DHQ_RESULT " + String(decoding: json, as: UTF8.self))

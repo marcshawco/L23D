@@ -48,16 +48,13 @@ enum HQSecurity {
         // No resumption: a device that was unpaired must not get back in with an old session.
         sec_protocol_options_set_tls_resumption_enabled(options, false)
         sec_protocol_options_set_tls_tickets_enabled(options, false)
-        let parameters = NWParameters(tls: tls, tcp: tcpOptions())
-        parameters.includePeerToPeer = true
-        return parameters
+        // Peer-to-peer stays off (it is by default), so only devices on the same network can reach the Mac.
+        return NWParameters(tls: tls, tcp: tcpOptions())
     }
 
     /// Plain connection, used only for the pairing exchange (which protects itself).
     static func pairingParameters() -> NWParameters {
-        let parameters = NWParameters(tls: nil, tcp: tcpOptions())
-        parameters.includePeerToPeer = true
-        return parameters
+        NWParameters(tls: nil, tcp: tcpOptions())
     }
 }
 

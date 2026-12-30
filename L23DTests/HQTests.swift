@@ -34,6 +34,7 @@ final class FakeBuilder: HQBuilder, @unchecked Sendable {
             mesh.material.baseColor = TextureData(image: context.makeImage()!)
             try USDZWriter.write(mesh, to: output, name: "Big")
         }
+        PartialModel.mark(job.scanName == "Partial", output)
         progress(HQProgress(fraction: 1, stage: "Done"))
         return output
     }
@@ -87,6 +88,31 @@ struct HQLoopbackTests {
         // The model that came back loads.
         let stats = try await ModelInspector.stats(for: folder.hqModelFile)
         #expect(stats.triangleCount == 12)
+    }
+
+    @Test func modelWithMissingPartsIsMarkedOnThePhone() async throws {
+        let (server, port, jobs) = try await startServer(builder: FakeBuilder())
+        defer { server.stop(); try? FileManager.default.removeItem(at: jobs) }
+        let folder = try makeScanFolder()
+        defer { try? FileManager.default.removeItem(at: folder.root.deletingLastPathComponent()) }
+        let endpoint = NWEndpoint.hostPort(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!)
+        var sent: UUID?
+        // A good build afterwards clears the mark.
+        for (name, isPartial) in [("Partial", true), ("Good", false)] {
+            let transfer = HQTransfer()
+            await transfer.run(
+                folder: folder, scanName: name, mode: .object, detail: .full,
+                endpoint: endpoint, key: testKey, destination: folder.hqModelFile, deviceName: "Test iPhone"
+            ) { sent = $0 }
+            #expect(transfer.phase == .done(folder.hqModelFile))
+            #expect(sent == transfer.sentJobID)
+            #expect(PartialModel.isMarked(folder.hqModelFile) == isPartial)
+        }
+    }
+
+    @Test func onlyTheSameNetworkCanConnect() {
+        #expect(!HQSecurity.tlsParameters(key: testKey).includePeerToPeer)
+        #expect(!HQSecurity.pairingParameters().includePeerToPeer)
     }
 
     @Test func ultraModelArrivesAsALighterCopy() async throws {

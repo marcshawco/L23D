@@ -128,6 +128,7 @@ final class ReconstructionCenter {
 
             var requestError: (any Error)?
             var wasCancelled = false
+            var isPartial = false
 
             // The output stream doesn't end by itself; stop at completion or cancellation.
             outputLoop: for try await output in session.outputs {
@@ -147,8 +148,10 @@ final class ReconstructionCenter {
                     break outputLoop
                 case .processingComplete:
                     break outputLoop
+                case .stitchingIncomplete:
+                    isPartial = true
                 case .requestComplete, .inputComplete,
-                     .invalidSample, .skippedSample, .automaticDownsampling, .stitchingIncomplete:
+                     .invalidSample, .skippedSample, .automaticDownsampling:
                     break
                 @unknown default:
                     break
@@ -177,6 +180,7 @@ final class ReconstructionCenter {
                 try FileManager.default.removeItem(at: folder.modelFile)
             }
             try FileManager.default.moveItem(at: building, to: folder.modelFile)
+            PartialModel.mark(isPartial, folder.modelFile)
 
             job.stage = "Finishing up"
             let stats = try? await ModelInspector.stats(for: folder.modelFile)

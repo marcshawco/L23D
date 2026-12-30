@@ -1,7 +1,7 @@
 import BackgroundTasks
 import Foundation
 
-/// Lets a model build keep running after the user leaves the app (iOS 26 continued
+/// Lets a model build (or sending photos to the Mac) keep running after the user leaves the app (iOS 26 continued
 /// processing). iOS shows its own progress UI and may stop the task when the system
 /// is busy or hot; then the build is cancelled and can resume from its checkpoint.
 @MainActor
@@ -9,8 +9,13 @@ final class BackgroundBuildTask {
     /// Must match `BGTaskSchedulerPermittedIdentifiers` in Config/Info.plist (with `.*`).
     static let identifierPrefix = "com.marcshawco.L23D.build"
 
+    private let title: String
     private var task: BGContinuedProcessingTask?
     private var finished = false
+
+    init(title: String = "Building 3D model") {
+        self.title = title
+    }
 
     /// Asks iOS for background time. Safe to call when unsupported (Simulator): it just does nothing.
     func begin(scanName: String, onExpire: @escaping @MainActor () -> Void) {
@@ -29,7 +34,7 @@ final class BackgroundBuildTask {
             }
         }
         guard registered else { return }
-        let request = BGContinuedProcessingTaskRequest(identifier: identifier, title: "Building 3D model", subtitle: scanName)
+        let request = BGContinuedProcessingTaskRequest(identifier: identifier, title: title, subtitle: scanName)
         request.strategy = .fail
         try? BGTaskScheduler.shared.submit(request)
     }
@@ -38,7 +43,7 @@ final class BackgroundBuildTask {
         guard let task else { return }
         task.progress.completedUnitCount = Int64((fraction * 100).rounded())
         if let stage {
-            task.updateTitle("Building 3D model", subtitle: stage)
+            task.updateTitle(title, subtitle: stage)
         }
     }
 

@@ -2,7 +2,7 @@
 
 An iPhone app that scans objects and people into textured 3D models you can use in games and 3D editors (Blender, Unity, Godot, Unreal).
 
-**Status:** v0.15.0. All v1 features are built (three scan modes, on-phone building, game export), plus **HQ mode**: build Medium/Full/Raw/Ultra detail models on your Mac over Wi-Fi, and a photoreal Blender scene for each one. **Nothing that uses the camera has been tested on a real iPhone yet** — v1.0.0 will be tagged after that test. See "What works now" below.
+**Status:** v0.16.0. All v1 features are built (three scan modes, on-phone building, game export), plus **HQ mode**: build Medium/Full/Raw/Ultra detail models on your Mac over Wi-Fi, and a photoreal Blender scene for each one. **Nothing that uses the camera has been tested on a real iPhone yet** — v1.0.0 will be tagged after that test. See "What works now" below.
 
 ## HQ mode (build on your Mac)
 
@@ -17,7 +17,11 @@ On iPhone, Apple only allows "reduced" detail. A Mac can build **Medium**, **Ful
 
 **Privacy:** photos and models are encrypted between the iPhone and the Mac (TLS with a key made at pairing, and fresh keys for every connection). The code is never sent, works once, and changes after every try. After 5 wrong codes the Mac pauses pairing for 5 minutes (press **New Code** to reset). **Unpair All** makes every iPhone pair again. Update both apps together: older versions can't connect to v0.11.
 
- Both devices must be on the same Wi-Fi. If the connection drops after the photos are sent, the Mac keeps building: open **Build HQ on Mac…** again and tap **Get Finished Model**. Builds run one at a time on the Mac. Received scans are kept in `~/Library/Application Support/L23D HQ/Jobs` (the window's **Show Jobs Folder** button).
+Only devices on the same network can reach the Mac (no peer-to-peer Wi-Fi). It shows up as “L23D HQ” plus four letters or numbers, not as your Mac's name. **After updating to v0.16, pair your iPhone once more**, because that name changed.
+
+**Photos are deleted from the Mac after 7 days.** Pick *Right after building*, *After 7 days* or *Never* at the bottom of the window. This only touches L23D HQ's own copies in its jobs folder. Models and Blender scenes stay.
+
+Both devices must be on the same Wi-Fi. If the connection drops after the photos are sent, the Mac keeps building: open **Build HQ on Mac…** again and tap **Get Finished Model**. You can switch apps while it works, but iOS may pause it, so keeping L23D open is safest. Builds run one at a time on the Mac. Finished jobs are in `~/Library/Application Support/L23D HQ/Jobs` (the window's **Show Jobs Folder** button).
 
 ## Blender (photoreal)
 
@@ -29,10 +33,11 @@ With Blender installed on the Mac, **L23D HQ makes a ready-to-render `.blend` fo
 
 **Big models come to the iPhone as a lighter copy.** When a model has textures over 4K (Ultra, and some Raw models), the iPhone gets the same shape with 4K textures, so it can be viewed and exported without running out of memory. The full model and its Blender scene stay on the Mac (**Show in Finder** in the HQ window). For final Blender renders, use the scene on the Mac.
 
-**Blender kit export (from the iPhone, no Mac app needed):** a .zip with `model.glb`, `l23d_scene.py`, and `Open in Blender.command`. Unzip it on a Mac and double-click the command: it builds the same photoreal `scene.blend` and opens it. (If macOS blocks it: right-click → Open.)
+**Blender kit export (from the iPhone):** a .zip with `model.glb` and `l23d_scene.py`. Drop the .zip onto the **L23D HQ** window (or use **Make Scene from Model…**): it builds the same photoreal `scene.blend`. This also works with any .usdz or .glb. L23D HQ only takes the model from a kit and runs its own script. Without L23D HQ, use the command below. `l23d_scene.py` is a program, so only run it from a kit you made yourself.
 
 Manual use: `blender -b --factory-startup --python Blender/l23d_scene.py -- --model model.usdz --out scene.blend --render preview.png`
 Command line HQ build: `L23DHQ.app/Contents/MacOS/L23DHQ --build <photos-folder> --detail full`
+Command line scene from a model or kit: `L23DHQ.app/Contents/MacOS/L23DHQ --scene <file>`
 Lighting-removal test (objects with known colors): `blender -b --factory-startup --python Tools/delight_benchmark.py -- --out <folder>`
 Dev test photos: `Tools/synthetic_capture.py` renders a fake walk-around in Blender.
 
@@ -76,6 +81,8 @@ xcodebuild build -project L23D.xcodeproj -scheme L23D -destination 'generic/plat
   - Limit: a chair spin is timed, so the app can't tell if you turned less than a full circle.
 - **On-phone model building** with a progress bar, time left, cancel, and retry. Building keeps going if you switch apps (iOS shows its progress). If iOS stops it, or the app closes, tap **Build Model** to pick up where it left off.
 - **Heat and storage warnings:** the app warns when your iPhone is hot or low on space, and blocks new scans when it's too hot.
+- **Missing-parts warning:** a model whose photos didn't all fit together says so.
+- **Library repair:** if the scan list gets damaged, the app offers to rebuild it from the saved photos and models.
 - **Delete Photos, Keep Model:** frees space once you're happy with a model.
 - **Scanning Tips** screen (••• menu, or Tips on the New Scan sheet).
 - **Scan library** with thumbnails, live build progress, rename, rebuild, and delete
@@ -133,6 +140,7 @@ Models are in meters with Y pointing up. GLB files pass the Khronos glTF validat
 | ~~0.13.0~~ | ~~Early warnings: blur, missed angles, poor light~~ (done) |
 | ~~0.14.0~~ | ~~Room lighting removed from GLB, OBJ and USDZ exports~~ (done) |
 | ~~0.15.0~~ | ~~Lighter copy of Ultra models for the iPhone~~ (done) |
+| ~~0.16.0~~ | ~~Privacy and safety fixes: photo cleanup, library repair, no runnable file in the Blender kit~~ (done) |
 
 ## How it works
 

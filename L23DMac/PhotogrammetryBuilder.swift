@@ -19,7 +19,8 @@ final class PhotogrammetryBuilder: HQBuilder {
         self.findBlender = findBlender
     }
 
-    func sceneOutcome(for model: URL) -> SceneOutcome { outcomes[model] ?? SceneOutcome() }
+    /// Each outcome is handed out once, so the list doesn't grow.
+    func takeSceneOutcome(for model: URL) -> SceneOutcome { outcomes.take(model) ?? SceneOutcome() }
 
     /// Shared by every builder (iPhone jobs and photo-folder jobs), so only one build runs at a time.
     private static let gate = SerialGate()
@@ -37,6 +38,14 @@ final class PhotogrammetryBuilder: HQBuilder {
             await gate.leave()
             throw error
         }
+    }
+
+    /// For a model that already exists. Waits its turn like a build does.
+    func makeSceneOnly(model: URL, folder: ScanFolder, progress: @Sendable (HQProgress) -> Void) async {
+        progress(HQProgress(fraction: 0, stage: "Waiting for the Mac to be free"))
+        await gate.enter()
+        await makeScene(model: model, folder: folder, progress: progress)
+        await gate.leave()
     }
 
     /// A failed scene never fails the build: the model is still good.
@@ -70,6 +79,7 @@ final class PhotogrammetryBuilder: HQBuilder {
         var fraction = 0.0
         var stage = "Starting"
         var requestError: (any Error)?
+        var isPartial = false
         // The output stream doesn't end by itself; stop at completion.
         outputLoop: for try await item in session.outputs {
             switch item {
@@ -83,6 +93,8 @@ final class PhotogrammetryBuilder: HQBuilder {
                 }
             case .requestError(_, let error):
                 requestError = error
+            case .stitchingIncomplete:
+                isPartial = true
             case .processingCancelled:
                 throw HQErrorMessage(message: "The build was cancelled on the Mac.")
             case .processingComplete:
@@ -95,6 +107,7 @@ final class PhotogrammetryBuilder: HQBuilder {
         guard FileManager.default.fileExists(atPath: output.path(percentEncoded: false)) else {
             throw HQErrorMessage(message: "The Mac didn't produce a model. The photos may not overlap enough.")
         }
+        PartialModel.mark(isPartial, output)
         return output
     }
 }
@@ -102,6 +115,7 @@ final class PhotogrammetryBuilder: HQBuilder {
 private final class Outcomes: @unchecked Sendable {
     private let lock = NSLock()
     private var values: [URL: PhotogrammetryBuilder.SceneOutcome] = [:]
+    func take(_ model: URL) -> PhotogrammetryBuilder.SceneOutcome? { lock.withLock { values.removeValue(forKey: model) } }
     subscript(model: URL) -> PhotogrammetryBuilder.SceneOutcome? {
         get { lock.withLock { values[model] } }
         set { lock.withLock { values[model] = newValue } }
