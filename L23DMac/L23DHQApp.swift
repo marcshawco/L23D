@@ -59,6 +59,10 @@ final class HQServerModel {
     private(set) var jobs: [HQJobRow] = []
     private(set) var blenderURL: URL? = BlenderSceneMaker.findBlender()
     @ObservationIgnored private var server: HQServer?
+    /// Looks Blender up for every build, so installing it doesn't need a restart.
+    @ObservationIgnored private let builder = PhotogrammetryBuilder {
+        await MainActor.run { BlenderSceneMaker.findBlender() }
+    }
 
     nonisolated static let jobsDirectory: URL = {
         let url = URL.applicationSupportDirectory.appending(path: "L23D HQ/Jobs", directoryHint: .isDirectory)
@@ -81,7 +85,7 @@ final class HQServerModel {
             problem = "Couldn't open the pairing key: \(error.localizedDescription)"
             return
         }
-        let server = HQServer(key: key, jobsDirectory: Self.jobsDirectory, builder: PhotogrammetryBuilder()) { [weak self] event in
+        let server = HQServer(key: key, jobsDirectory: Self.jobsDirectory, builder: builder) { [weak self] event in
             Task { @MainActor in self?.handle(event) }
         }
         self.server = server
@@ -122,8 +126,7 @@ final class HQServerModel {
             do {
                 let output = try await LocalBuild.run(photos: folder, detail: detail, jobsDirectory: Self.jobsDirectory, blender: blenderURL) { progress in
                     Task { @MainActor in
-                        let status: HQJobRow.Status = progress.stage == "Making Blender scene" ? .makingScene : .building(progress.fraction, progress.stage)
-                        self.update(id, status: status)
+                        self.update(id, status: Self.status(for: progress))
                     }
                 }
                 update(id, status: .done(model: output.model, scene: output.scene, note: output.sceneError))
@@ -175,31 +178,17 @@ final class HQServerModel {
         case .jobReceiving(let job, let fraction):
             upsert(job, status: .receiving(fraction))
         case .jobBuilding(let job, let progress):
-            upsert(job, status: .building(progress.fraction, progress.stage))
+            upsert(job, status: Self.status(for: progress))
         case .jobFinished(let job, let model):
-            makeScene(for: job.jobID, model: model)
+            let outcome = builder.sceneOutcome(for: model)
+            update(job.jobID, status: .done(model: model, scene: outcome.scene, note: outcome.problem))
         case .jobFailed(let job, let message):
             upsert(job, status: .failed(message))
         }
     }
 
-    /// After the model went back to the iPhone, make the Blender scene on the Mac.
-    private func makeScene(for id: UUID, model: URL) {
-        refreshBlender()
-        guard let blender = blenderURL, let script = BlenderSceneMaker.scriptURL else {
-            update(id, status: .done(model: model, scene: nil, note: BlenderSceneMaker.Failure.noBlender.errorDescription))
-            return
-        }
-        update(id, status: .makingScene)
-        let directory = model.deletingLastPathComponent().deletingLastPathComponent().appending(path: "Blender")
-        Task {
-            do {
-                let scene = try await BlenderSceneMaker.make(model: model, in: directory, blender: blender, script: script)
-                update(id, status: .done(model: model, scene: scene, note: nil))
-            } catch {
-                update(id, status: .done(model: model, scene: nil, note: error.localizedDescription))
-            }
-        }
+    private static func status(for progress: HQProgress) -> HQJobRow.Status {
+        progress.stage == BlenderSceneMaker.stage ? .makingScene : .building(progress.fraction, progress.stage)
     }
 
     private func upsert(_ job: HQJobStart, status: HQJobRow.Status) {

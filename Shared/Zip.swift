@@ -96,17 +96,21 @@ enum ZipReader {
         let data: Data
     }
 
+    /// How many files the archive says it has, including ones `storedEntries` can't read.
+    static func entryCount(in archive: Data) -> Int {
+        let bytes = [UInt8](archive.suffix(65_557)) // the end record plus the longest possible comment
+        return directoryEnd(bytes).map { Int(bytes.readLE16(at: $0 + 10)) } ?? 0
+    }
+
+    /// Position of the end-of-central-directory record (searches backwards).
+    private static func directoryEnd(_ bytes: [UInt8]) -> Int? {
+        guard bytes.count >= 22 else { return nil }
+        return stride(from: bytes.count - 22, through: 0, by: -1).first { bytes.readLE32(at: $0) == 0x0605_4B50 }
+    }
+
     static func storedEntries(in archive: Data) -> [Entry] {
         let bytes = [UInt8](archive)
-        guard bytes.count >= 22 else { return [] }
-        // Find the end-of-central-directory record (search backwards).
-        var eocd = -1
-        var i = bytes.count - 22
-        while i >= 0 {
-            if bytes.readLE32(at: i) == 0x0605_4B50 { eocd = i; break }
-            i -= 1
-        }
-        guard eocd >= 0 else { return [] }
+        guard let eocd = directoryEnd(bytes) else { return [] }
         let count = Int(bytes.readLE16(at: eocd + 10))
         var cursor = Int(bytes.readLE32(at: eocd + 16))
         guard cursor <= bytes.count else { return [] }

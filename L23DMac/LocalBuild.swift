@@ -42,21 +42,10 @@ enum LocalBuild {
             jobID: jobID, scanName: name ?? source.lastPathComponent, mode: ScanMode.object.rawValue,
             detail: detail, fileCount: count, totalBytes: 0
         )
-        let model = try await PhotogrammetryBuilder().build(job: job, folder: folder, progress: progress)
-        var output = Output(folder: folder, model: model)
-        if let blender, let script = BlenderSceneMaker.scriptURL {
-            progress(HQProgress(fraction: 1, stage: "Making Blender scene"))
-            do {
-                output.scene = try await BlenderSceneMaker.make(
-                    model: model, in: folder.root.appending(path: "Blender"), blender: blender, script: script
-                )
-            } catch {
-                output.sceneError = error.localizedDescription
-            }
-        } else {
-            output.sceneError = BlenderSceneMaker.Failure.noBlender.errorDescription
-        }
-        return output
+        let builder = PhotogrammetryBuilder { blender }
+        let model = try await builder.build(job: job, folder: folder, progress: progress)
+        let outcome = builder.sceneOutcome(for: model)
+        return Output(folder: folder, model: model, scene: outcome.scene, sceneError: outcome.problem)
     }
 
     // MARK: - Command line
@@ -89,6 +78,7 @@ enum LocalBuild {
                     result["blend"] = scene.blend.path(percentEncoded: false)
                     result["preview"] = scene.preview?.path(percentEncoded: false) ?? NSNull()
                     result["triangles"] = scene.triangles ?? NSNull()
+                    result["lightMap"] = scene.hasLightMap
                     result["device"] = scene.device ?? NSNull()
                 }
                 if let error = output.sceneError { result["blenderError"] = error }

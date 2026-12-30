@@ -10,6 +10,7 @@ struct ExportSheet: View {
     @State private var exportedURL: URL?
     @State private var exportedSize: Int64?
     @State private var errorMessage: String?
+    @State private var hasLightMap = false
 
     var body: some View {
         NavigationStack {
@@ -26,6 +27,19 @@ struct ExportSheet: View {
                         .foregroundStyle(.secondary)
                 } header: {
                     Text("Format")
+                }
+
+                if options.format != .blender {
+                    Section {
+                        Toggle("Remove room lighting", isOn: $options.removeLighting)
+                            .disabled(!hasLightMap)
+                    } header: {
+                        Text("Lighting")
+                    } footer: {
+                        Text(hasLightMap
+                             ? "Takes the light and shadows of the room out of the colors, so your game or 3D app can light the model itself. Turn off to keep the colors as scanned."
+                             : "Needs a model built with Build HQ on Mac, on a Mac that has Blender. The Blender export does this by itself.")
+                    }
                 }
 
                 Section("File name") {
@@ -132,6 +146,10 @@ struct ExportSheet: View {
             }
             .onAppear {
                 options.fileName = ExportService.safeFileName(scan.name)
+            }
+            .task {
+                let model = scan.folder.activeModelFile
+                hasLightMap = await Task.detached { LightMap.exists(in: model) }.value
             }
             .onChange(of: options) {
                 // Options changed: the old file no longer matches.

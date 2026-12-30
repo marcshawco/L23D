@@ -78,9 +78,11 @@ struct ExportOptions: Sendable, Equatable {
     /// Only used for OBJ, which has no unit of its own. GLB and USDZ are always meters.
     var units: Units = .meters
     var maxTextureSize: TextureSize = .original
+    /// Divide the scan's own room light out of the colors, if the model came with a light map.
+    var removeLighting = true
     var fileName: String = "Model"
 
-    /// True when the original USDZ can be shared untouched.
+    /// True when the original USDZ can be shared untouched (unless its light gets removed).
     var isPassThrough: Bool {
         format == .usdz && pivot == .original && maxTextureSize == .original && detail == .full
     }
@@ -107,12 +109,18 @@ enum ExportService {
             try FileManager.default.removeItem(at: destination)
         }
 
-        if options.isPassThrough {
+        // The Blender kit's script removes the light itself, adjustably.
+        let light = options.removeLighting && options.format != .blender ? LightMap.load(from: modelURL) : nil
+        if options.isPassThrough, light == nil {
             try FileManager.default.copyItem(at: modelURL, to: destination)
             return destination
         }
 
-        let mesh = try prepare(MeshLoader.load(url: modelURL), realSize: realSize, options: options)
+        var mesh = try prepare(MeshLoader.load(url: modelURL), realSize: realSize, options: options)
+        if let light, let color = mesh.material.baseColor {
+            guard let clean = light.removed(from: color) else { throw MeshError.unreadable("couldn't remove the room light") }
+            mesh.material.baseColor = clean
+        }
         let data: Data = switch options.format {
         case .blender: try BlenderKit.zipData(glb: GLBWriter.data(for: mesh, name: name, generator: generator), name: name)
         case .glb: try GLBWriter.data(for: mesh, name: name, generator: generator)

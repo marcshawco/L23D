@@ -9,17 +9,21 @@ enum BlenderSceneMaker {
         var preview: URL?
         var triangles: Int?
         var device: String?
+        /// The light in the scan was found and stored in the model, so exports can remove it.
+        var hasLightMap = false
     }
 
     enum Failure: LocalizedError {
         case noBlender
         case noScript
         case blenderFailed(String)
+        case tooSlow
 
         var errorDescription: String? {
             switch self {
             case .noBlender: "Blender isn't installed. Install it from blender.org to get ready-made .blend files."
             case .noScript: "The Blender scene script is missing from the app."
+            case .tooSlow: "Blender took too long, so it was stopped. The model itself is fine."
             case .blenderFailed(let detail): "Blender couldn't make the scene: \(detail)"
             }
         }
@@ -47,15 +51,22 @@ enum BlenderSceneMaker {
         Bundle.main.url(forResource: "l23d_scene", withExtension: "py")
     }
 
-    /// Makes `scene.blend` and `preview.png` in `directory`.
+    /// Progress text while Blender works.
+    static let stage = "Making Blender scene"
+    static let timeLimit: TimeInterval = 15 * 60
+
+    /// Makes `scene.blend` and `preview.png` in `directory`, and adds the scan's light map to the model.
     static func make(model: URL, in directory: URL, blender: URL, script: URL, previewSamples: Int = 64) async throws -> Result {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let blend = directory.appending(path: "scene.blend")
         let preview = directory.appending(path: "preview.png")
+        let lightMap = directory.appending(path: "light.png")
+        try? FileManager.default.removeItem(at: lightMap)
         let arguments = [
             "-b", "--factory-startup", "--python", script.path(percentEncoded: false), "--",
             "--model", model.path(percentEncoded: false),
             "--out", blend.path(percentEncoded: false),
+            "--light-map", lightMap.path(percentEncoded: false),
             "--render", preview.path(percentEncoded: false),
             "--preview-samples", String(previewSamples),
         ]
@@ -65,56 +76,62 @@ enum BlenderSceneMaker {
             let tail = output.split(separator: "\n").suffix(5).joined(separator: " ")
             throw Failure.blenderFailed(tail.isEmpty ? "no output" : tail)
         }
+        // Without a light map the model is still complete; only the export switch is missing.
+        let embedded = (try? LightMap.embed(Data(contentsOf: lightMap), in: model)) != nil
         return Result(
             blend: blend,
             preview: FileManager.default.fileExists(atPath: preview.path(percentEncoded: false)) ? preview : nil,
             triangles: json["triangles"] as? Int,
-            device: json["device"] as? String
+            device: json["device"] as? String,
+            hasLightMap: embedded
         )
     }
 
-    /// Runs a process and returns its combined output.
-    private static func run(_ executable: URL, arguments: [String]) async throws -> String {
-        let process = Process()
-        process.executableURL = executable
-        process.arguments = arguments
-        let pipe = Pipe()
-        process.standardOutput = pipe
-        process.standardError = pipe
-        let collected = OutputBuffer()
-        pipe.fileHandleForReading.readabilityHandler = { handle in
-            collected.append(handle.availableData)
-        }
-        return try await withCheckedThrowingContinuation { continuation in
-            process.terminationHandler = { finished in
-                pipe.fileHandleForReading.readabilityHandler = nil
-                collected.append(pipe.fileHandleForReading.readDataToEndOfFile())
-                let text = collected.text
-                if finished.terminationStatus == 0 {
+    /// Runs a process and returns its combined output. Stops it after `timeLimit`.
+    static func run(_ executable: URL, arguments: [String], timeLimit: TimeInterval = timeLimit) async throws -> String {
+        try await withCheckedThrowingContinuation { continuation in
+            // A thread of its own: reading to the end waits until the process is done.
+            DispatchQueue.global(qos: .userInitiated).async {
+                let process = Process()
+                process.executableURL = executable
+                process.arguments = arguments
+                let pipe = Pipe()
+                process.standardOutput = pipe
+                process.standardError = pipe
+                do {
+                    try process.run()
+                } catch {
+                    continuation.resume(throwing: error)
+                    return
+                }
+                let expired = Flag()
+                let id = process.processIdentifier
+                let deadline = DispatchWorkItem {
+                    expired.set()
+                    kill(id, SIGKILL)
+                }
+                DispatchQueue.global().asyncAfter(deadline: .now() + timeLimit, execute: deadline)
+                let output = pipe.fileHandleForReading.readDataToEndOfFile()
+                deadline.cancel()
+                process.waitUntilExit()
+
+                let text = String(decoding: output, as: UTF8.self)
+                if expired.isSet {
+                    continuation.resume(throwing: Failure.tooSlow)
+                } else if process.terminationStatus == 0 {
                     continuation.resume(returning: text)
                 } else {
                     let tail = text.split(separator: "\n").suffix(5).joined(separator: " ")
-                    continuation.resume(throwing: Failure.blenderFailed("exit \(finished.terminationStatus): \(tail)"))
+                    continuation.resume(throwing: Failure.blenderFailed("exit \(process.terminationStatus): \(tail)"))
                 }
-            }
-            do {
-                try process.run()
-            } catch {
-                continuation.resume(throwing: error)
             }
         }
     }
 }
 
-private final class OutputBuffer: @unchecked Sendable {
+private final class Flag: @unchecked Sendable {
     private let lock = NSLock()
-    private var data = Data()
-
-    func append(_ chunk: Data) {
-        lock.withLock { data.append(chunk) }
-    }
-
-    var text: String {
-        lock.withLock { String(decoding: data, as: UTF8.self) }
-    }
+    private var value = false
+    func set() { lock.withLock { value = true } }
+    var isSet: Bool { lock.withLock { value } }
 }

@@ -29,9 +29,11 @@ import json
 import math
 import os
 import re
+import struct
 import sys
 import warnings
 import zipfile
+import zlib
 
 import bpy
 import numpy as np
@@ -60,6 +62,7 @@ def parse_args():
     parser.add_argument("--hdri", default="", help="HDRI file (default: one that ships with Blender)")
     parser.add_argument("--delight", type=float, default=DELIGHT_STRENGTH,
                         help="How much of the scan's baked-in lighting to remove, 0 to 1 (0 = off)")
+    parser.add_argument("--light-map", default="", help="Where to save the light found in the scan, as a PNG (optional)")
     parser.add_argument("--cpu", action="store_true", help="Render on the CPU")
     return parser.parse_args(argv)
 
@@ -186,6 +189,9 @@ def fix_materials(meshes):
 
 BAKE_SIZE = 1024
 MIN_SHADING = 0.2
+# Scans have junk near the ground: scraps of floor and an underside no photo saw. The light is
+# worked out without this share of the height (it is still removed there).
+GROUND_BAND = 0.06
 HUE_TOLERANCE = 0.15  # tuned with Tools/delight_benchmark.py
 
 
@@ -354,7 +360,7 @@ def grow(values, covered, size, steps=8):
     return grid
 
 
-def remove_baked_light(meshes, strength, size=BAKE_SIZE, seed=1):
+def remove_baked_light(meshes, strength, size=BAKE_SIZE, seed=1, light_map=""):
     """Divides the scan's own lighting out of its color maps (non-destructively, in the shader).
     Returns facts for the report, or None when there is nothing to do."""
     if strength <= 0:
@@ -370,6 +376,8 @@ def remove_baked_light(meshes, strength, size=BAKE_SIZE, seed=1):
     baked = bake_lamps(meshes, list(found), size)
 
     rng = np.random.default_rng(seed)
+    heights = np.concatenate([baked[mat]["position"][baked[mat]["covered"], 2] for mat in found])
+    ground = heights.min() + GROUND_BAND * np.ptp(heights) if len(heights) else 0
     positions, colors, lamps = [], [], []
     for mat, (_, node) in found.items():
         small = node.image.copy()
@@ -382,7 +390,7 @@ def remove_baked_light(meshes, strength, size=BAKE_SIZE, seed=1):
         data["color"] = color
         # Skip bare, nearly black and blown-out spots: they say nothing about the light.
         level = color.mean(axis=1)
-        usable = np.flatnonzero(data["covered"] & (level > 0.004) & (color.max(axis=1) < 0.98) & (data["lamps"].sum(axis=1) > 0.05))
+        usable = np.flatnonzero(data["covered"] & (data["position"][:, 2] > ground) & (level > 0.004) & (color.max(axis=1) < 0.98) & (data["lamps"].sum(axis=1) > 0.05))
         pick = rng.choice(usable, min(len(usable), 20000 // len(found)), replace=False)
         positions.append(data["position"][pick])
         colors.append(color[pick])
@@ -403,8 +411,28 @@ def remove_baked_light(meshes, strength, size=BAKE_SIZE, seed=1):
         shading = np.maximum(data["lamps"] @ fits, MIN_SHADING) * level
         grid = grow(shading.astype(np.float32), data["covered"], size)
         add_delight_nodes(mat, bsdf, node, grid, strength)
+        if light_map and len(found) == 1:  # one map can only describe one texture
+            write_light_map(light_map, grid)
     spread = np.percentile(shade.mean(axis=1), [5, 95])
     return {"strength": strength, "contrast": round(float(spread[1] / spread[0]), 2)}
+
+
+def write_light_map(path, grid, max_light=4.0):
+    """Saves the light as an 8-bit PNG: value = sqrt(light / 4) x 255. LightMap.swift reads it.
+    Written by hand so no color management touches the numbers."""
+    rng = np.random.default_rng(0)
+    encoded = np.sqrt(np.clip(grid / max_light, 0, 1)) * 255
+    # A little random rounding hides the steps between levels.
+    pixels = np.clip(np.floor(encoded + rng.random(encoded.shape)), 0, 255).astype(np.uint8)[::-1]  # top row first
+    height, width = pixels.shape[:2]
+    rows = np.concatenate([np.zeros((height, 1), np.uint8), pixels.reshape(height, -1)], axis=1).tobytes()
+
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    with open(path, "wb") as file:
+        file.write(b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 2, 0, 0, 0))
+                   + chunk(b"IDAT", zlib.compress(rows, 6)) + chunk(b"IEND", b""))
 
 
 def add_delight_nodes(mat, bsdf, node, grid, strength):
@@ -672,7 +700,7 @@ def main():
 
     device = setup_render(args.samples, args.resolution, args.cpu)
     try:
-        delight = remove_baked_light(meshes, min(max(args.delight, 0), 1))
+        delight = remove_baked_light(meshes, min(max(args.delight, 0), 1), light_map=args.light_map)
     except Exception as error:  # a scene with the scan's own lighting beats no scene
         delight = {"error": str(error)}
 

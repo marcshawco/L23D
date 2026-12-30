@@ -2,7 +2,7 @@
 
 An iPhone app that scans objects and people into textured 3D models you can use in games and 3D editors (Blender, Unity, Godot, Unreal).
 
-**Status:** v0.13.0. All v1 features are built (three scan modes, on-phone building, game export), plus **HQ mode**: build Medium/Full/Raw/Ultra detail models on your Mac over Wi-Fi, and a photoreal Blender scene for each one. **Nothing that uses the camera has been tested on a real iPhone yet** — v1.0.0 will be tagged after that test. See "What works now" below.
+**Status:** v0.14.0. All v1 features are built (three scan modes, on-phone building, game export), plus **HQ mode**: build Medium/Full/Raw/Ultra detail models on your Mac over Wi-Fi, and a photoreal Blender scene for each one. **Nothing that uses the camera has been tested on a real iPhone yet** — v1.0.0 will be tagged after that test. See "What works now" below.
 
 ## HQ mode (build on your Mac)
 
@@ -23,7 +23,9 @@ On iPhone, Apple only allows "reduced" detail. A Mac can build **Medium**, **Ful
 
 With Blender installed on the Mac, **L23D HQ makes a ready-to-render `.blend` for every model**: Cycles on the GPU, every texture map wired correctly, built-in HDRI lighting with a soft key light, a studio floor that catches shadows, a framed camera, and packed textures, plus a preview render. Click **Open in Blender** in the HQ window. **Build from Photos Folder…** builds from any camera's photos.
 
-**Baked-in light is removed.** A scan's colors include the shadows of the room it was scanned in, so it would be lit twice in Blender. The script works out how the room lit the subject and divides that out (about 20 to 30 seconds more per model). Your color texture isn't changed: the **L23D De-light** value in the material goes from 0 (as scanned) to 1 (fully removed). It works on `.blend` scenes only, not on the GLB/OBJ/USDZ exports. Sharp shadows and shiny highlights are only partly removed, so soft, even light is still best when scanning. Turn it off with `--delight 0`.
+**Baked-in light is removed.** A scan's colors include the shadows of the room it was scanned in, so it would be lit twice in Blender. The script works out how the room lit the subject and divides that out (about 20 to 30 seconds more per model). Your color texture isn't changed: the **L23D De-light** value in the material goes from 0 (as scanned) to 1 (fully removed). Sharp shadows and shiny highlights are only partly removed, so soft, even light is still best when scanning. Turn it off with `--delight 0`.
+
+**Exports get it too.** L23D HQ stores the light it found inside the model (`l23d_light.png` in the .usdz). When you export that model as GLB, OBJ or USDZ on the iPhone, **Remove room lighting** (on by default) divides it out of the color texture. The saved scan keeps its original colors. It needs a model built on a Mac that has Blender; models built on the iPhone don't have the light map. The iPhone gets its model after the Blender step, so it waits a little longer.
 
 **Blender kit export (from the iPhone, no Mac app needed):** a .zip with `model.glb`, `l23d_scene.py`, and `Open in Blender.command`. Unzip it on a Mac and double-click the command: it builds the same photoreal `scene.blend` and opens it. (If macOS blocks it: right-click → Open.)
 
@@ -127,6 +129,7 @@ Models are in meters with Y pointing up. GLB files pass the Khronos glTF validat
 | ~~0.8.0–0.9.0~~ | ~~Photoreal Blender scene, Blender kit export~~ (done) |
 | ~~0.10.0~~ | ~~Ultra detail (8K + displacement), fetch a model after a dropped connection~~ (done) |
 | ~~0.13.0~~ | ~~Early warnings: blur, missed angles, poor light~~ (done) |
+| ~~0.14.0~~ | ~~Room lighting removed from GLB, OBJ and USDZ exports~~ (done) |
 
 ## How it works
 

@@ -1,9 +1,26 @@
 import Foundation
 import RealityKit
 
-/// Builds received scans on the Mac with Apple's photogrammetry at Medium / Full / Raw detail.
+/// Builds received scans on the Mac with Apple's photogrammetry at Medium / Full / Raw / Ultra detail,
+/// then makes the Blender scene. The scene comes first because Blender also finds the light in the
+/// scan, which goes back to the iPhone inside the model.
 /// One job at a time — each build already uses the whole GPU.
 final class PhotogrammetryBuilder: HQBuilder {
+    /// How the Blender scene of a finished model turned out.
+    struct SceneOutcome: Sendable {
+        var scene: BlenderSceneMaker.Result?
+        var problem: String?
+    }
+
+    private let findBlender: @Sendable () async -> URL?
+    private let outcomes = Outcomes()
+
+    init(findBlender: @escaping @Sendable () async -> URL?) {
+        self.findBlender = findBlender
+    }
+
+    func sceneOutcome(for model: URL) -> SceneOutcome { outcomes[model] ?? SceneOutcome() }
+
     /// Shared by every builder (iPhone jobs and photo-folder jobs), so only one build runs at a time.
     private static let gate = SerialGate()
     private var gate: SerialGate { Self.gate }
@@ -13,11 +30,29 @@ final class PhotogrammetryBuilder: HQBuilder {
         await gate.enter()
         do {
             let url = try await run(job: job, folder: folder, progress: progress)
+            await makeScene(model: url, folder: folder, progress: progress)
             await gate.leave()
             return url
         } catch {
             await gate.leave()
             throw error
+        }
+    }
+
+    /// A failed scene never fails the build: the model is still good.
+    private func makeScene(model: URL, folder: ScanFolder, progress: @Sendable (HQProgress) -> Void) async {
+        guard let blender = await findBlender(), let script = BlenderSceneMaker.scriptURL else {
+            outcomes[model] = SceneOutcome(problem: BlenderSceneMaker.Failure.noBlender.errorDescription)
+            return
+        }
+        progress(HQProgress(fraction: 1, stage: BlenderSceneMaker.stage))
+        do {
+            let scene = try await BlenderSceneMaker.make(
+                model: model, in: folder.root.appending(path: "Blender"), blender: blender, script: script
+            )
+            outcomes[model] = SceneOutcome(scene: scene)
+        } catch {
+            outcomes[model] = SceneOutcome(problem: error.localizedDescription)
         }
     }
 
@@ -60,8 +95,16 @@ final class PhotogrammetryBuilder: HQBuilder {
         guard FileManager.default.fileExists(atPath: output.path(percentEncoded: false)) else {
             throw HQErrorMessage(message: "The Mac didn't produce a model. The photos may not overlap enough.")
         }
-        progress(HQProgress(fraction: 1, stage: "Done"))
         return output
+    }
+}
+
+private final class Outcomes: @unchecked Sendable {
+    private let lock = NSLock()
+    private var values: [URL: PhotogrammetryBuilder.SceneOutcome] = [:]
+    subscript(model: URL) -> PhotogrammetryBuilder.SceneOutcome? {
+        get { lock.withLock { values[model] } }
+        set { lock.withLock { values[model] = newValue } }
     }
 }
 
