@@ -18,6 +18,9 @@ What it sets up:
     light; a neutral studio floor that catches shadows; matching background.
   * Camera framed at a three-quarter view (50 mm).
   * Packs all textures into the .blend so it is one self-contained file.
+  * Removes baked-in lighting: works out how the room lit the subject and divides that out of
+    the color map, so the scan isn't lit twice. The color texture itself is untouched; the
+    "L23D De-light" value node goes from 0 (as scanned) to 1 (fully removed).
 Prints one line starting with "L23D_RESULT " followed by JSON (for the Mac app and tests).
 """
 
@@ -31,13 +34,15 @@ import warnings
 import zipfile
 
 import bpy
-from mathutils import Vector
+import numpy as np
+from mathutils import Vector, kdtree
 
 # Blender 5 warns that use_nodes is going away; we only set it for older versions.
 warnings.filterwarnings("ignore", category=DeprecationWarning)
 
 # Used when run from Blender's Scripting tab (no command-line arguments).
 MODEL_PATH = ""
+DELIGHT_STRENGTH = 1.0
 
 
 # ---------------------------------------------------------------- arguments
@@ -53,6 +58,8 @@ def parse_args():
     parser.add_argument("--resolution", type=int, default=1920, help="Render width (16:9)")
     parser.add_argument("--preview-scale", type=int, default=50, help="Preview size in percent")
     parser.add_argument("--hdri", default="", help="HDRI file (default: one that ships with Blender)")
+    parser.add_argument("--delight", type=float, default=DELIGHT_STRENGTH,
+                        help="How much of the scan's baked-in lighting to remove, 0 to 1 (0 = off)")
     parser.add_argument("--cpu", action="store_true", help="Render on the CPU")
     return parser.parse_args(argv)
 
@@ -144,7 +151,10 @@ def fix_materials(meshes):
                     textures += 1
                     name = (node.image.name + " " + (node.image.filepath or "")).lower()
                     feeds_color = any(l.to_socket == bsdf.inputs["Base Color"] for l in node.outputs["Color"].links)
-                    is_data = not feeds_color and any(h in name for h in DATA_HINTS)
+                    # Go by what the map is wired to, not only its name (Apple calls the normal map "norm0").
+                    feeds_glow = any(l.to_socket == bsdf.inputs["Emission Color"] for l in node.outputs["Color"].links)
+                    is_data = not feeds_color and not feeds_glow and (
+                        any(o.is_linked for o in node.outputs) or any(h in name for h in DATA_HINTS))
                     try:
                         node.image.colorspace_settings.name = "Non-Color" if is_data else "sRGB"
                     except TypeError:
@@ -153,7 +163,7 @@ def fix_materials(meshes):
             # Normal map: make sure an image named like a normal map is wired through a Normal Map node.
             if not bsdf.inputs["Normal"].is_linked:
                 normal_tex = next((n for n in nodes if n.type == "TEX_IMAGE" and n.image
-                                   and "normal" in n.image.name.lower()), None)
+                                   and re.search(r"normal|norm\d|_nrm", n.image.name.lower())), None)
                 if normal_tex is not None:
                     nmap = nodes.new("ShaderNodeNormalMap")
                     links.new(normal_tex.outputs["Color"], nmap.inputs["Color"])
@@ -165,6 +175,278 @@ def fix_materials(meshes):
                 bsdf.inputs["Metallic"].default_value = 0.0
             fixed += 1
     return fixed, textures
+
+
+# ---------------------------------------------------------------- lighting removal
+#
+# A scan's color map is (true color) x (light that fell on it). We bake how a soft lamp from each
+# of 20 directions would light this exact shape, shadows included, then find the mix of lamps that
+# best explains the brightness differences between nearby points. Real color changes (paint, print,
+# skin tone) don't follow the shape, so they count as outliers and stay in the texture.
+
+BAKE_SIZE = 1024
+MIN_SHADING = 0.2
+HUE_TOLERANCE = 0.15  # tuned with Tools/delight_benchmark.py
+
+
+def lamp_directions():
+    """The 20 corners of a dodecahedron: evenly spread over the sphere."""
+    g = (1 + math.sqrt(5)) / 2
+    points = [(x, y, z) for x in (-1, 1) for y in (-1, 1) for z in (-1, 1)]
+    for a in (-1 / g, 1 / g):
+        for b in (-g, g):
+            points += [(0, a, b), (a, b, 0), (b, 0, a)]
+    return [Vector(p).normalized() for p in points]
+
+
+def to_linear(c):
+    return np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+
+
+def image_pixels(image):
+    pixels = np.empty(image.size[0] * image.size[1] * 4, dtype=np.float32)
+    image.pixels.foreach_get(pixels)
+    return pixels.reshape(-1, 4)
+
+
+def color_texture(material):
+    """The image node that feeds Base Color directly, if any."""
+    if material is None or not material.use_nodes:
+        return None, None
+    bsdf = next((n for n in material.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None)
+    if bsdf is None or not bsdf.inputs["Base Color"].is_linked:
+        return None, None
+    node = bsdf.inputs["Base Color"].links[0].from_node
+    return (bsdf, node) if node.type == "TEX_IMAGE" and node.image is not None else (None, None)
+
+
+def bake_lamps(meshes, materials, size):
+    """Returns, per material, positions (N,3), coverage (N,) and lamp shading (N,20)."""
+    scene = bpy.context.scene
+    targets, stand_ins = {}, {}
+    for mat in materials:
+        image = bpy.data.images.new("L23D_bake", size, size, alpha=True, float_buffer=True)
+        image.colorspace_settings.name = "Non-Color"
+        white = bpy.data.materials.new("L23D_bake")
+        white.use_nodes = True
+        nodes, links = white.node_tree.nodes, white.node_tree.links
+        nodes.clear()
+        diffuse = nodes.new("ShaderNodeBsdfDiffuse")
+        diffuse.inputs["Color"].default_value = (1, 1, 1, 1)
+        output = nodes.new("ShaderNodeOutputMaterial")
+        links.new(diffuse.outputs[0], output.inputs["Surface"])
+        node = nodes.new("ShaderNodeTexImage")
+        node.image = image
+        nodes.active = node
+        targets[mat], stand_ins[mat] = image, white
+
+    slots = [(slot, slot.material) for mesh in meshes for slot in mesh.material_slots]
+    lamp_data = bpy.data.lights.new("L23D_bake", "SUN")
+    lamp_data.energy = math.pi  # white surface facing the lamp = 1
+    lamp_data.angle = math.radians(60)
+    lamp = bpy.data.objects.new("L23D_bake", lamp_data)
+    scene.collection.objects.link(lamp)
+    saved = (scene.cycles.samples, scene.world)
+    scene.world = None
+    empty = bpy.data.materials.new("L23D_bake")
+    try:
+        for slot, mat in slots:
+            slot.material = stand_ins.get(mat, empty)
+        bpy.ops.object.select_all(action="DESELECT")
+        bakeable = [m for m in meshes if m.data.uv_layers and all(mat in targets for sl, mat in slots if sl.id_data == m)]
+        for mesh in bakeable:
+            mesh.select_set(True)
+        bpy.context.view_layer.objects.active = bakeable[0]
+
+        def bake(kind, **options):
+            bpy.ops.object.bake(type=kind, margin=0, use_clear=True, **options)
+            return {mat: image_pixels(image) for mat, image in targets.items()}
+
+        scene.cycles.samples = 1
+        where = bake("POSITION")
+        result = {mat: {"position": px[:, :3].copy(), "covered": px[:, 3] > 0.5, "lamps": []} for mat, px in where.items()}
+        scene.cycles.samples = 32
+        for direction in lamp_directions():
+            lamp.rotation_euler = direction.to_track_quat("Z", "Y").to_euler()
+            for mat, px in bake("DIFFUSE", pass_filter={"DIRECT"}).items():
+                result[mat]["lamps"].append(px[:, 0].copy())
+        for data in result.values():
+            data["lamps"] = np.stack(data["lamps"], axis=1)
+        return result
+    finally:
+        for slot, mat in slots:
+            slot.material = mat
+        scene.cycles.samples, scene.world = saved
+        bpy.data.objects.remove(lamp, do_unlink=True)
+        for block in list(stand_ins.values()) + [empty]:
+            bpy.data.materials.remove(block)
+        for image in targets.values():
+            bpy.data.images.remove(image)
+
+
+def nearby_pairs(position, color, count, rng):
+    """Index pairs of sample points that are close in 3D and have the same hue, so they are
+    probably the same material and any brightness difference comes from the light."""
+    tree = kdtree.KDTree(len(position))
+    for i, p in enumerate(position):
+        tree.insert(p, i)
+    tree.balance()
+    size = float(np.linalg.norm(position.max(axis=0) - position.min(axis=0)))
+    pairs = []
+    for i in rng.choice(len(position), min(count, len(position)), replace=False):
+        for reach in (0.03, 0.08):
+            near = tree.find_range(position[i], size * reach)
+            if len(near) > 1:
+                for k in rng.integers(0, len(near), 8):
+                    if near[k][1] != i:
+                        pairs.append((i, near[k][1]))
+    pairs = np.array(pairs, dtype=np.int64).reshape(-1, 2)
+    hue = np.log(np.maximum(color, 1e-4))
+    hue -= hue.mean(axis=1, keepdims=True)
+    return pairs[np.abs(hue[pairs[:, 0]] - hue[pairs[:, 1]]).max(axis=1) < HUE_TOLERANCE]
+
+
+def non_negative_fit(ata, atb, start, steps=300):
+    """Least squares with no negative lamps (there is no negative light)."""
+    x = start.copy()
+    for _ in range(steps):
+        for j in range(len(x)):
+            x[j] = max(0.0, x[j] - (ata[j] @ x - atb[j]) / ata[j, j])
+    return x
+
+
+def fit_lamps(brightness, lamps, pairs):
+    """Lamp strengths that explain brightness differences between neighbors. If two neighbors
+    have the same true color then b1 * shade2 = b2 * shade1; robust weights ignore the rest."""
+    p, q = pairs[:, 0], pairs[:, 1]
+    bp, bq = brightness[p], brightness[q]
+    rows = (bp[:, None] * lamps[q] - bq[:, None] * lamps[p]) / (bp + bq)[:, None]
+    mean = lamps.mean(axis=0)
+    count = lamps.shape[1]
+    even = np.full(count, 1.0 / mean.sum())
+    x = even.copy()
+    for _ in range(25):
+        shade = np.maximum(lamps @ x, 1e-3)
+        scale = 2.0 / (shade[p] + shade[q])
+        error = (rows @ x) * scale
+        width = max(1.4826 * np.median(np.abs(error)), 0.004)
+        weight = scale ** 2 / (1 + (error / (2 * width)) ** 2) ** 2
+        ata = (rows * weight[:, None]).T @ rows / weight.sum()
+        keep = 1e-3 * np.trace(ata) / count  # lean slightly toward even light
+        ata += keep * np.eye(count) + 10 * np.outer(mean, mean)  # and fix the average at 1
+        x = non_negative_fit(ata, keep * even + 10 * mean, x)
+    return x
+
+
+def grow(values, covered, size, steps=8):
+    """Spreads colors past the edges of UV islands so seams don't show."""
+    grid, mask = values.reshape(size, size, -1).copy(), covered.reshape(size, size).copy()
+    for _ in range(steps):
+        total, hits = np.zeros_like(grid), np.zeros((size, size, 1), dtype=np.float32)
+        for axis, shift in ((0, 1), (0, -1), (1, 1), (1, -1)):
+            near = np.roll(mask, shift, axis)[..., None]
+            total += np.roll(grid, shift, axis) * near
+            hits += near
+        fill = ~mask & (hits[..., 0] > 0)
+        grid[fill] = total[fill] / hits[fill]
+        mask |= fill
+    grid[~mask] = 1
+    return grid
+
+
+def remove_baked_light(meshes, strength, size=BAKE_SIZE, seed=1):
+    """Divides the scan's own lighting out of its color maps (non-destructively, in the shader).
+    Returns facts for the report, or None when there is nothing to do."""
+    if strength <= 0:
+        return None
+    found = {}
+    for mesh in meshes:
+        for slot in mesh.material_slots:
+            bsdf, node = color_texture(slot.material)
+            if bsdf is not None and mesh.data.uv_layers:
+                found[slot.material] = (bsdf, node)
+    if not found:
+        return None
+    baked = bake_lamps(meshes, list(found), size)
+
+    rng = np.random.default_rng(seed)
+    positions, colors, lamps = [], [], []
+    for mat, (_, node) in found.items():
+        small = node.image.copy()
+        small.scale(size, size)
+        color = image_pixels(small)[:, :3]
+        if not small.is_float:
+            color = to_linear(color)
+        bpy.data.images.remove(small)
+        data = baked[mat]
+        data["color"] = color
+        # Skip bare, nearly black and blown-out spots: they say nothing about the light.
+        level = color.mean(axis=1)
+        usable = np.flatnonzero(data["covered"] & (level > 0.004) & (color.max(axis=1) < 0.98) & (data["lamps"].sum(axis=1) > 0.05))
+        pick = rng.choice(usable, min(len(usable), 20000 // len(found)), replace=False)
+        positions.append(data["position"][pick])
+        colors.append(color[pick])
+        lamps.append(data["lamps"][pick])
+    position, color, lamp = np.concatenate(positions), np.concatenate(colors), np.concatenate(lamps)
+    if len(position) < 2000:
+        return None
+    pairs = nearby_pairs(position, color, 6000, rng)
+    if len(pairs) < 2000:
+        return None
+    fits = np.stack([fit_lamps(np.maximum(color[:, c], 1e-4), lamp, pairs) for c in range(3)], axis=1)
+
+    # Keep each channel's average the same, so overall brightness and tint don't move.
+    shade = np.maximum(lamp @ fits, MIN_SHADING)
+    level = (color / shade).mean(axis=0) / np.maximum(color.mean(axis=0), 1e-6)
+    for mat, (bsdf, node) in found.items():
+        data = baked[mat]
+        shading = np.maximum(data["lamps"] @ fits, MIN_SHADING) * level
+        grid = grow(shading.astype(np.float32), data["covered"], size)
+        add_delight_nodes(mat, bsdf, node, grid, strength)
+    spread = np.percentile(shade.mean(axis=1), [5, 95])
+    return {"strength": strength, "contrast": round(float(spread[1] / spread[0]), 2)}
+
+
+def add_delight_nodes(mat, bsdf, node, grid, strength):
+    size = grid.shape[0]
+    image = bpy.data.images.new(mat.name + "_scan_light", size, size, float_buffer=True)
+    image.colorspace_settings.name = "Non-Color"
+    pixels = np.ones((size, size, 4), dtype=np.float32)
+    pixels[..., :3] = grid
+    image.pixels.foreach_set(pixels.ravel())
+    image.file_format = "OPEN_EXR"
+    image.pack()
+
+    nodes, links = mat.node_tree.nodes, mat.node_tree.links
+    light = nodes.new("ShaderNodeTexImage")
+    light.image = image
+    light.label = "Light in the scan"
+    if node.inputs["Vector"].is_linked:
+        links.new(node.inputs["Vector"].links[0].from_socket, light.inputs["Vector"])
+    amount = nodes.new("ShaderNodeValue")
+    amount.name = amount.label = "L23D De-light"
+    amount.outputs[0].default_value = strength
+    fade = nodes.new("ShaderNodeMix")
+    fade.data_type = "RGBA"
+    divide = nodes.new("ShaderNodeMix")
+    divide.data_type = "RGBA"
+    divide.blend_type = "DIVIDE"
+    divide.clamp_result = True
+    # Mix nodes have one set of sockets per data type; pick the color ones.
+    def color_in(n, letter):
+        return next(i for i in n.inputs if i.type == "RGBA" and i.name == letter)
+    def color_out(n):
+        return next(o for o in n.outputs if o.type == "RGBA")
+    color_in(fade, "A").default_value = (1, 1, 1, 1)
+    links.new(amount.outputs[0], fade.inputs[0])
+    links.new(light.outputs["Color"], color_in(fade, "B"))
+    divide.inputs[0].default_value = 1
+    links.new(node.outputs["Color"], color_in(divide, "A"))
+    links.new(color_out(fade), color_in(divide, "B"))
+    links.new(color_out(divide), bsdf.inputs["Base Color"])
+    x, y = node.location
+    for i, n in enumerate((light, amount, fade, divide)):
+        n.location = (x - 300 + 200 * i, y + 350)
 
 
 # ---------------------------------------------------------------- displacement (Ultra models)
@@ -388,6 +670,12 @@ def main():
     center = (lo + hi) / 2
     radius = max(size.length / 2, 0.01)
 
+    device = setup_render(args.samples, args.resolution, args.cpu)
+    try:
+        delight = remove_baked_light(meshes, min(max(args.delight, 0), 1))
+    except Exception as error:  # a scene with the scan's own lighting beats no scene
+        delight = {"error": str(error)}
+
     displacement = find_displacement(model, os.path.join(os.path.dirname(os.path.abspath(args.out or model)), "textures"))
     displaced = add_displacement(meshes, displacement, radius) if displacement else 0
 
@@ -395,7 +683,6 @@ def main():
     add_floor(size=max(radius * 40, 4))
     add_key_light(center, radius)
     add_camera(center, radius)
-    device = setup_render(args.samples, args.resolution, args.cpu)
 
     triangles = sum(sum(len(p.vertices) - 2 for p in m.data.polygons) for m in meshes)
     result = {
@@ -408,6 +695,7 @@ def main():
         "device": device,
         "hdri": hdri,
         "displacement": displaced,
+        "delight": delight,
     }
 
     if args.out:

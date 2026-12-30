@@ -2,7 +2,7 @@
 
 An iPhone app that scans objects and people into textured 3D models you can use in games and 3D editors (Blender, Unity, Godot, Unreal).
 
-**Status:** v0.11.0. All v1 features are built (three scan modes, on-phone building, game export), plus **HQ mode**: build Medium/Full/Raw/Ultra detail models on your Mac over Wi-Fi, and a photoreal Blender scene for each one. **Nothing that uses the camera has been tested on a real iPhone yet** — v1.0.0 will be tagged after that test. See "What works now" below.
+**Status:** v0.12.0. All v1 features are built (three scan modes, on-phone building, game export), plus **HQ mode**: build Medium/Full/Raw/Ultra detail models on your Mac over Wi-Fi, and a photoreal Blender scene for each one. **Nothing that uses the camera has been tested on a real iPhone yet** — v1.0.0 will be tagged after that test. See "What works now" below.
 
 ## HQ mode (build on your Mac)
 
@@ -23,10 +23,13 @@ On iPhone, Apple only allows "reduced" detail. A Mac can build **Medium**, **Ful
 
 With Blender installed on the Mac, **L23D HQ makes a ready-to-render `.blend` for every model**: Cycles on the GPU, every texture map wired correctly, built-in HDRI lighting with a soft key light, a studio floor that catches shadows, a framed camera, and packed textures, plus a preview render. Click **Open in Blender** in the HQ window. **Build from Photos Folder…** builds from any camera's photos.
 
+**Baked-in light is removed.** A scan's colors include the shadows of the room it was scanned in, so it would be lit twice in Blender. The script works out how the room lit the subject and divides that out (about 20 to 30 seconds more per model). Your color texture isn't changed: the **L23D De-light** value in the material goes from 0 (as scanned) to 1 (fully removed). It works on `.blend` scenes only, not on the GLB/OBJ/USDZ exports. Sharp shadows and shiny highlights are only partly removed, so soft, even light is still best when scanning. Turn it off with `--delight 0`.
+
 **Blender kit export (from the iPhone, no Mac app needed):** a .zip with `model.glb`, `l23d_scene.py`, and `Open in Blender.command`. Unzip it on a Mac and double-click the command: it builds the same photoreal `scene.blend` and opens it. (If macOS blocks it: right-click → Open.)
 
 Manual use: `blender -b --factory-startup --python Blender/l23d_scene.py -- --model model.usdz --out scene.blend --render preview.png`
 Command line HQ build: `L23DHQ.app/Contents/MacOS/L23DHQ --build <photos-folder> --detail full`
+Lighting-removal test (objects with known colors): `blender -b --factory-startup --python Tools/delight_benchmark.py -- --out <folder>`
 Dev test photos: `Tools/synthetic_capture.py` renders a fake walk-around in Blender.
 
 ## What you need
