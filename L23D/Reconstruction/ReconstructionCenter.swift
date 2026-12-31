@@ -183,8 +183,10 @@ final class ReconstructionCenter {
             PartialModel.mark(isPartial, folder.modelFile)
 
             job.stage = "Finishing up"
-            let stats = try? await ModelInspector.stats(for: folder.modelFile)
-            await ModelInspector.writeThumbnail(for: folder.modelFile, to: folder.thumbnail)
+            // A model from the Mac stays the one on screen, so the facts and picture must match it.
+            let shown = folder.activeModelFile
+            let stats = try? await ModelInspector.stats(for: shown)
+            await ModelInspector.writeThumbnail(for: shown, to: folder.thumbnail)
 
             updateScan(job.scanID) { scan in
                 scan.status = .ready

@@ -159,14 +159,17 @@ enum CoverageCheck {
         return issues
     }
 
-    /// Person turns on a chair. Angles come from the timer, so this finds stopped spins and
-    /// skipped photos. It can't tell whether the person really turned all the way.
-    static func spin(_ cells: [CoverageTracker.Cell]) -> [ScanIssue] {
+    /// Person turns on a chair. Angles come from the timer, so they only show stopped spins and
+    /// skipped photos. `fullTurn` is what the photos themselves say (`SpinTurn`); nil = can't tell.
+    static func spin(_ cells: [CoverageTracker.Cell], fullTurn: Bool? = nil) -> [ScanIssue] {
         var issues: [ScanIssue] = []
         let missing = gaps(in: angles(cells, ring: 1)).reduce(0) { $0 + $1.width }
         if missing > 0 {
             issues.append(.init(kind: .gap, isWarning: true, title: "Part of the turn is missing",
                                 advice: "About \(Int(missing.rounded()))° of the spin has no usable photos. Spin again at the same height to fill it in."))
+        } else if fullTurn == false {
+            issues.append(.init(kind: .gap, isWarning: true, title: "You may not have turned all the way",
+                                advice: "The last photos don't seem to reach your front again. Spin again at the same height, a little faster, until you face the phone. If you're sure you did, you can ignore this."))
         }
         if share(cells, ring: 2) < 0.5 {
             issues.append(.init(kind: .height, isWarning: false, title: "No full raised spin",

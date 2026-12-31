@@ -118,19 +118,22 @@ final class SpinCaptureEngine: NSObject, AVCapturePhotoCaptureDelegate, @uncheck
         }
     }
 
-    /// Checks the saved photos: missed parts of the turn, blur, and light.
+    /// Checks the saved photos: a full turn, missed parts, blur, and light.
     func report() async -> ScanReport {
         let light = await withCheckedContinuation { done in
             sessionQueue.async { [self] in done.resume(returning: self.light) }
         }
-        let (cells, skipped) = await withCheckedContinuation { done in
+        let (frames, skipped) = await withCheckedContinuation { done in
             workQueue.async { [self] in
-                let cells = store.manifest.frames.map { CoverageTracker.Cell(ring: $0.ring, slice: $0.slice) }
-                done.resume(returning: (cells, skippedBlurry))
+                done.resume(returning: (store.manifest.frames, skippedBlurry))
             }
         }
-        let photos = await inspector.check(store.folder.images)
-        return ScanReport(photos: photos, skippedBlurry: skipped, light: light, coverage: CoverageCheck.spin(cells))
+        let folder = store.folder
+        async let fullTurn = Task.detached(priority: .userInitiated) { SpinTurn.isFull(frames, in: folder) }.value
+        let photos = await inspector.check(folder.images)
+        let cells = frames.map { CoverageTracker.Cell(ring: $0.ring, slice: $0.slice) }
+        let coverage = CoverageCheck.spin(cells, fullTurn: await fullTurn)
+        return ScanReport(photos: photos, skippedBlurry: skipped, light: light, coverage: coverage)
     }
 
     /// Ends the scan and writes the frame list. The model moves to `.done(count)`.

@@ -2,7 +2,7 @@
 
 An iPhone app that scans objects and people into textured 3D models you can use in games and 3D editors (Blender, Unity, Godot, Unreal).
 
-**Status:** v0.18.0. All v1 features are built (three scan modes, on-phone building, game export), plus **HQ mode**: build Medium/Full/Raw/Ultra detail models on your Mac over Wi-Fi, and a photoreal Blender scene for each one. **Nothing that uses the camera has been tested on a real iPhone yet** — v1.0.0 will be tagged after that test. See "What works now" below.
+**Status:** v0.19.0. All v1 features are built (three scan modes, on-phone building, game export), plus **HQ mode**: build Medium/Full/Raw/Ultra detail models on your Mac over Wi-Fi, and a photoreal Blender scene for each one. **Nothing that uses the camera has been tested on a real iPhone yet** — v1.0.0 will be tagged after that test. See "What works now" below.
 
 ## HQ mode (build on your Mac)
 
@@ -78,7 +78,7 @@ xcodebuild build -project L23D.xcodeproj -scheme L23D -destination 'generic/plat
   - **Blur:** blurry photos are counted. In helper mode, a blurry spot is photographed again by itself.
   - Also: very plain or shiny surfaces, pure-white areas, too few photos.
   - You choose **Keep Scanning** or **Finish Anyway**. With no warnings, it just finishes. After a chair spin the voice tells you to check the phone. The result stays on the scan's page.
-  - Limit: a chair spin is timed, so the app can't tell if you turned less than a full circle.
+  - **Full turn (chair spin):** the photos are compared with the first one to see if you really came back around. Stopping a quarter turn or more short gives a warning; the last 30° don't matter. It was tuned on computer-made people, so it may be wrong at times; the voice tells you, and you can ignore it.
 - **On-phone model building** with a progress bar, time left, cancel, and retry. Building keeps going if you switch apps (iOS shows its progress). If iOS stops it, or the app closes, tap **Build Model** to pick up where it left off.
 - **Heat and storage warnings:** the app warns when your iPhone is hot or low on space, and blocks new scans when it's too hot.
 - **Missing-parts warning:** a model whose photos didn't all fit together says so.
@@ -145,6 +145,7 @@ Models are in meters with Y pointing up. GLB files pass the Khronos glTF validat
 | ~~0.16.0~~ | ~~Privacy and safety fixes: photo cleanup, library repair, no runnable file in the Blender kit~~ (done) |
 | ~~0.17.0~~ | ~~Lighter copy of dense Raw models for the iPhone~~ (done) |
 | ~~0.18.0~~ | ~~Unreal and Blender export presets~~ (done) |
+| ~~0.19.0~~ | ~~Full-turn check for chair spins~~ (done) |
 
 ## How it works
 

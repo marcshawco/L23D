@@ -119,6 +119,15 @@ struct CoverageCheckTests {
         #expect(CoverageCheck.spin(ring(1, 0..<30) + ring(2, 0..<30)).isEmpty)
     }
 
+    @Test func shortTurnIsReported() throws {
+        let whole = ring(1, 0..<30) + ring(2, 0..<30)
+        let issue = try #require(CoverageCheck.spin(whole, fullTurn: false).first)
+        #expect(issue.isWarning && issue.title.contains("all the way"))
+        #expect(CoverageCheck.spin(whole, fullTurn: true).isEmpty)
+        #expect(CoverageCheck.spin(whole, fullTurn: nil).isEmpty, "no guess when it can't tell")
+        #expect(CoverageCheck.spin(ring(1, 0..<15), fullTurn: false).filter { $0.kind == .gap }.count == 1, "one warning, not two")
+    }
+
     @Test func objectLaps() {
         let half = (0..<18).map { Double($0) * 10 }
         let unfinished = CoverageCheck.object(angles: half, heights: [], photoCount: 40, lapDone: false, flipped: false)
