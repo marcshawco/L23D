@@ -95,7 +95,7 @@ struct LightMapTests {
         #expect(try Data(contentsOf: model) == original, "a refused map leaves the model alone")
     }
 
-    @Test(arguments: [ExportOptions.Format.glb, .obj, .usdz]) func exportsFollowTheSwitch(format: ExportOptions.Format) throws {
+    @Test(arguments: [ExportOptions.Format.glb, .unreal, .obj, .usdz]) func exportsFollowTheSwitch(format: ExportOptions.Format) throws {
         let (model, _) = try modelWithLight()
         let folder = model.deletingLastPathComponent()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -112,7 +112,7 @@ struct LightMapTests {
     }
 
     private func colorTexture(in file: Data, format: ExportOptions.Format) throws -> TextureData? {
-        if format == .glb {
+        if format == .glb || format == .unreal {
             // The only picture in this model: from the PNG signature on.
             let start = try #require(file.range(of: Data([0x89, 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A]))?.lowerBound)
             return TextureData(encoded: Data(file[start...]))

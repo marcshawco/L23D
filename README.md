@@ -2,7 +2,7 @@
 
 An iPhone app that scans objects and people into textured 3D models you can use in games and 3D editors (Blender, Unity, Godot, Unreal).
 
-**Status:** v0.17.0. All v1 features are built (three scan modes, on-phone building, game export), plus **HQ mode**: build Medium/Full/Raw/Ultra detail models on your Mac over Wi-Fi, and a photoreal Blender scene for each one. **Nothing that uses the camera has been tested on a real iPhone yet** — v1.0.0 will be tagged after that test. See "What works now" below.
+**Status:** v0.18.0. All v1 features are built (three scan modes, on-phone building, game export), plus **HQ mode**: build Medium/Full/Raw/Ultra detail models on your Mac over Wi-Fi, and a photoreal Blender scene for each one. **Nothing that uses the camera has been tested on a real iPhone yet** — v1.0.0 will be tagged after that test. See "What works now" below.
 
 ## HQ mode (build on your Mac)
 
@@ -88,7 +88,7 @@ xcodebuild build -project L23D.xcodeproj -scheme L23D -destination 'generic/plat
 - **Scan library** with thumbnails, live build progress, rename, rebuild, and delete
 - **3D viewer:** drag to spin, pinch to zoom. Shows real size (cm), triangle count, photo count, and storage used.
 - **View in AR** (AR Quick Look) and **Share USDZ**
-- **Export for games & 3D apps:** **Blender kit** (default), GLB, OBJ (.zip), or USDZ, with these options:
+- **Export for games & 3D apps:** **Blender** (kit, default), **Unreal**, GLB, OBJ (.zip), or USDZ. Blender and Unreal are presets: they pick the best settings and list the steps to follow. Options:
   - **Origin point:** bottom center (sits on the ground), center, or as scanned
   - **Units** (OBJ only): meters or centimeters
   - **Detail:** full, high (50%), low (25%) or very low (10%) triangles — for game LODs
@@ -101,11 +101,13 @@ xcodebuild build -project L23D.xcodeproj -scheme L23D -destination 'generic/plat
 
 | App | Best format | How |
 |---|---|---|
-| Blender | GLB | File → Import → glTF 2.0 |
+| Blender | Blender | Drop the .zip onto L23D HQ (or use GLB: File → Import → glTF 2.0) |
 | Unity | GLB | Add the free *glTFast* package, then drag the .glb into Assets |
 | Godot | GLB | Drag the .glb into the FileSystem panel |
-| Unreal | GLB | Drag the .glb into the Content Browser (glTF importer) |
+| Unreal 5 | Unreal | Drag the .glb into the Content Browser, turn on **Build Nanite**, keep **Recompute Normals** off |
 | Anything else | OBJ | Unzip, then import `model.obj` (textures are in `textures/`) |
+
+The Unreal file keeps all triangles, uses Epic's names (`SM_`, `M_`, `T_…_BaseColor`, `_Normal`, `_ORM`), and packs occlusion, roughness and metallic into one texture. It hasn't been tried in Unreal itself yet. If dents look like bumps there, turn on **Flip Green Channel** in the `_Normal` texture.
 
 Models are in meters with Y pointing up. GLB files pass the Khronos glTF validator.
 
@@ -142,6 +144,7 @@ Models are in meters with Y pointing up. GLB files pass the Khronos glTF validat
 | ~~0.15.0~~ | ~~Lighter copy of Ultra models for the iPhone~~ (done) |
 | ~~0.16.0~~ | ~~Privacy and safety fixes: photo cleanup, library repair, no runnable file in the Blender kit~~ (done) |
 | ~~0.17.0~~ | ~~Lighter copy of dense Raw models for the iPhone~~ (done) |
+| ~~0.18.0~~ | ~~Unreal and Blender export presets~~ (done) |
 
 ## How it works
 

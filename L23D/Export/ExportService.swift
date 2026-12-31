@@ -4,16 +4,42 @@ import Foundation
 /// What the user picked on the export screen.
 struct ExportOptions: Sendable, Equatable {
     enum Format: String, CaseIterable, Identifiable, Sendable {
-        case blender, glb, obj, usdz
+        case blender, unreal, glb, obj, usdz
         var id: String { rawValue }
-        var title: String { self == .blender ? "Blender" : rawValue.uppercased() }
-        var fileExtension: String { (self == .obj || self == .blender) ? "zip" : rawValue }
+        /// Made for one app: picking it also picks the best settings for that app.
+        var isPreset: Bool { self == .blender || self == .unreal }
+        var title: String { isPreset ? rawValue.capitalized : rawValue.uppercased() }
+        var fileExtension: String {
+            switch self {
+            case .blender, .obj: "zip"
+            case .unreal, .glb: "glb"
+            case .usdz: "usdz"
+            }
+        }
         var help: String {
             switch self {
-            case .blender: "Photoreal Blender kit (.zip): the model plus a script that sets up Cycles lighting, a shadow floor and a camera. On your Mac, drop the .zip onto the L23D HQ window."
-            case .glb: "Best for Unity, Godot, Unreal, Blender and the web. One file with the textures inside."
+            case .blender: "Photoreal Blender kit (.zip): the model plus a script that sets up Cycles lighting, a shadow floor and a camera."
+            case .unreal: "One .glb set up for Unreal Engine 5: every triangle kept for Nanite, room light removed when possible, and Unreal-style names."
+            case .glb: "Best for Unity, Godot and the web. One file with the textures inside."
             case .obj: "Works almost everywhere. Comes as a .zip with the model, its material, and textures."
             case .usdz: "Apple's format. Best for AR Quick Look, Reality Composer, and Blender 4+."
+            }
+        }
+        /// What to do with the file, for the apps with a preset.
+        var steps: [String] {
+            switch self {
+            case .blender: [
+                "Send the .zip to your Mac with AirDrop.",
+                "Drop it onto the L23D HQ window.",
+                "When it's done, click Open in Blender.",
+            ]
+            case .unreal: [
+                "Send the .glb to your computer and drag it into Unreal's Content Browser.",
+                "In the import window, turn on Build Nanite and make sure Recompute Normals is off.",
+                "Click Import, then drag the model (SM_…) into your level.",
+                "If dents look like bumps, open the texture ending in _Normal and turn on Flip Green Channel.",
+            ]
+            default: []
             }
         }
     }
@@ -82,6 +108,12 @@ struct ExportOptions: Sendable, Equatable {
     var removeLighting = true
     var fileName: String = "Model"
 
+    /// Goes back to the best settings for the chosen app. Keeps the file name.
+    mutating func applyPreset() {
+        guard format.isPreset else { return }
+        self = ExportOptions(format: format, fileName: fileName)
+    }
+
     /// True when the original USDZ can be shared untouched (unless its light gets removed).
     var isPassThrough: Bool {
         format == .usdz && pivot == .original && maxTextureSize == .original && detail == .full
@@ -103,7 +135,7 @@ enum ExportService {
         modelURL: URL, realSize: SIMD3<Float>?, options: ExportOptions, to directory: URL, generator: String = "L23D"
     ) throws -> URL {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        let name = safeFileName(options.fileName)
+        let name = options.format == .unreal ? "SM_" + unrealName(options.fileName) : safeFileName(options.fileName)
         let destination = directory.appending(path: "\(name).\(options.format.fileExtension)")
         if FileManager.default.fileExists(atPath: destination.path(percentEncoded: false)) {
             try FileManager.default.removeItem(at: destination)
@@ -124,6 +156,7 @@ enum ExportService {
         let data: Data = switch options.format {
         case .blender: try BlenderKit.zipData(glb: GLBWriter.data(for: mesh, name: name, generator: generator), name: name)
         case .glb: try GLBWriter.data(for: mesh, name: name, generator: generator)
+        case .unreal: try GLBWriter.data(for: mesh, names: .unreal(unrealName(options.fileName)), packOcclusion: true, generator: generator)
         case .obj: try OBJWriter.zipData(for: mesh, name: name)
         case .usdz: try USDZWriter.data(for: mesh, name: name)
         }
@@ -198,6 +231,11 @@ enum ExportService {
             return texture
         }
         return small
+    }
+
+    /// Epic's naming style: no spaces or dashes, so "Red shoe" becomes "Red_shoe".
+    static func unrealName(_ name: String) -> String {
+        safeFileName(name).split { $0 == " " || $0 == "-" || $0 == "_" }.joined(separator: "_")
     }
 
     /// Letters, digits, spaces, dashes and underscores only.

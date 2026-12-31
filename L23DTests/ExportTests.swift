@@ -99,6 +99,36 @@ struct GLBTests {
         #expect(packed.metallicFactor == 0)
     }
 
+    @Test func unrealFileHasEpicNamesAndOnePackedTexture() throws {
+        var mesh = try SampleModel.meshData()
+        mesh.material.normal = mesh.material.baseColor
+        mesh.material.roughness = TextureData(image: solidGray(value: 200))
+        mesh.material.occlusion = TextureData(image: solidGray(value: 90))
+        let glb = try GLBWriter.data(for: mesh, names: .unreal("Box"), packOcclusion: true)
+        let json = try ParsedGLB(glb).json
+        let images = try #require(json["images"] as? [[String: Any]])
+        #expect(images.map { $0["name"] as? String } == ["T_Box_BaseColor", "T_Box_ORM", "T_Box_Normal"])
+        #expect((json["meshes"] as? [[String: Any]])?.first?["name"] as? String == "SM_Box")
+        #expect((json["nodes"] as? [[String: Any]])?.first?["name"] as? String == "SM_Box")
+        let material = try #require((json["materials"] as? [[String: Any]])?.first)
+        #expect(material["name"] as? String == "M_Box")
+        #expect((material["occlusionTexture"] as? [String: Any])?["index"] as? Int == 1)
+        let pbr = try #require(material["pbrMetallicRoughness"] as? [String: Any])
+        #expect((pbr["metallicRoughnessTexture"] as? [String: Any])?["index"] as? Int == 1)
+
+        let packed = try #require(GLBWriter.packMetallicRoughness(mesh.material, withOcclusion: true))
+        let pixel = rgba(of: try #require(packed.texture.cgImage()))
+        #expect(abs(Int(pixel.r) - 90) <= 2 && abs(Int(pixel.g) - 200) <= 2 && pixel.b == 255)
+    }
+
+    /// Occlusion must not get lost when there is nothing to pack it with.
+    @Test func occlusionAloneKeepsItsOwnTexture() throws {
+        var mesh = try SampleModel.meshData()
+        mesh.material.occlusion = TextureData(image: solidGray(value: 90))
+        let json = try ParsedGLB(GLBWriter.data(for: mesh, names: .unreal("Box"), packOcclusion: true)).json
+        #expect((json["images"] as? [[String: Any]])?.map { $0["name"] as? String } == ["T_Box_BaseColor", "T_Box_Occlusion"])
+    }
+
     private func solidGray(value: UInt8) -> CGImage {
         let context = CGContext(
             data: nil, width: 4, height: 4, bitsPerComponent: 8, bytesPerRow: 4,
@@ -205,6 +235,22 @@ struct ExportOptionTests {
         #expect(ExportService.safeFileName("   ") == "Model")
     }
 
+    @Test func pickingAnAppPicksItsBestSettings() {
+        var options = ExportOptions(format: .glb, detail: .low, pivot: .original, maxTextureSize: .size512, fileName: "Shoe")
+        options.applyPreset()
+        #expect(options.detail == .low, "plain formats keep what the user picked")
+        for format in [ExportOptions.Format.blender, .unreal] {
+            options.detail = .low
+            options.removeLighting = false
+            options.format = format
+            options.applyPreset()
+            #expect(options == ExportOptions(format: format, fileName: "Shoe"))
+            #expect(!format.steps.isEmpty)
+        }
+        #expect(ExportService.unrealName("My red-shoe 2") == "My_red_shoe_2")
+        #expect(ExportService.unrealName("   ") == "Model")
+    }
+
     @Test func endToEndExportWritesAllFormats() throws {
         let directory = FileManager.default.temporaryDirectory.appending(path: "export-\(UUID().uuidString)")
         defer { try? FileManager.default.removeItem(at: directory) }
@@ -219,7 +265,7 @@ struct ExportOptionTests {
             let url = try ExportService.exportNow(
                 modelURL: model, realSize: [0.3, 0.15, 0.1], options: options, to: directory.appending(path: "Exports")
             )
-            #expect(url.lastPathComponent == "Sample Box.\(format.fileExtension)")
+            #expect(url.lastPathComponent == (format == .unreal ? "SM_Sample_Box.glb" : "Sample Box.\(format.fileExtension)"))
             let size = try #require(try FileManager.default.attributesOfItem(atPath: url.path(percentEncoded: false))[.size] as? Int)
             #expect(size > 1000)
         }

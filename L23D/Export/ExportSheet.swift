@@ -27,6 +27,20 @@ struct ExportSheet: View {
                         .foregroundStyle(.secondary)
                 } header: {
                     Text("Format")
+                } footer: {
+                    if options.format.isPreset {
+                        Text("The best settings for \(options.format.title) are already picked. Change them below if you like.")
+                    }
+                }
+
+                if options.format.isPreset {
+                    exportSection
+                    Section("After exporting") {
+                        ForEach(Array(options.format.steps.enumerated()), id: \.offset) { index, step in
+                            Label(step, systemImage: "\(index + 1).circle")
+                                .font(.callout)
+                        }
+                    }
                 }
 
                 if options.format != .blender {
@@ -103,41 +117,7 @@ struct ExportSheet: View {
                          : "Smaller textures load faster in games and make the file smaller.")
                 }
 
-                Section {
-                    Button {
-                        Task { await runExport() }
-                    } label: {
-                        HStack {
-                            Spacer()
-                            if isExporting {
-                                ProgressView()
-                            } else {
-                                Label("Export \(options.format.title)", systemImage: "square.and.arrow.down")
-                            }
-                            Spacer()
-                        }
-                    }
-                    .disabled(isExporting)
-
-                    if let exportedURL {
-                        ShareLink(item: exportedURL, preview: SharePreview(exportedURL.lastPathComponent)) {
-                            HStack {
-                                Label(exportedURL.lastPathComponent, systemImage: "square.and.arrow.up")
-                                Spacer()
-                                if let exportedSize {
-                                    Text(Format.bytes(exportedSize))
-                                        .foregroundStyle(.secondary)
-                                }
-                            }
-                        }
-                    }
-                } footer: {
-                    if let errorMessage {
-                        Text(errorMessage).foregroundStyle(.red)
-                    } else if exportedURL != nil {
-                        Text("Tap the file to send it with AirDrop, save it to Files, or open it in another app.")
-                    }
-                }
+                if !options.format.isPreset { exportSection }
             }
             .navigationTitle("Export")
             .navigationBarTitleDisplayMode(.inline)
@@ -153,11 +133,51 @@ struct ExportSheet: View {
                 let model = scan.folder.activeModelFile
                 hasLightMap = await Task.detached { LightMap.exists(in: model) }.value
             }
+            .onChange(of: options.format) { options.applyPreset() }
             .onChange(of: options) {
                 // Options changed: the old file no longer matches.
                 exportedURL = nil
                 exportedSize = nil
                 errorMessage = nil
+            }
+        }
+    }
+
+    /// The button and the finished file. Near the top for presets, which need no other choices.
+    private var exportSection: some View {
+        Section {
+            Button {
+                Task { await runExport() }
+            } label: {
+                HStack {
+                    Spacer()
+                    if isExporting {
+                        ProgressView()
+                    } else {
+                        Label("Export \(options.format.isPreset ? "for " : "")\(options.format.title)", systemImage: "square.and.arrow.down")
+                    }
+                    Spacer()
+                }
+            }
+            .disabled(isExporting)
+
+            if let exportedURL {
+                ShareLink(item: exportedURL, preview: SharePreview(exportedURL.lastPathComponent)) {
+                    HStack {
+                        Label(exportedURL.lastPathComponent, systemImage: "square.and.arrow.up")
+                        Spacer()
+                        if let exportedSize {
+                            Text(Format.bytes(exportedSize))
+                                .foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+        } footer: {
+            if let errorMessage {
+                Text(errorMessage).foregroundStyle(.red)
+            } else if exportedURL != nil {
+                Text("Tap the file to send it with AirDrop, save it to Files, or open it in another app.")
             }
         }
     }

@@ -5,7 +5,25 @@ import Foundation
 /// Writes a `MeshData` as binary glTF 2.0 (`.glb`): one mesh, one PBR material,
 /// textures embedded. Y-up, meters. Imports into Blender, Unity (glTFast), Godot and Unreal.
 enum GLBWriter {
+    /// Names stored in the file; the app that opens it shows them.
+    struct Names: Sendable {
+        var mesh: String
+        var material = "Material"
+        /// Nil leaves the textures without names.
+        var texturePrefix: String?
+
+        /// Epic's prefixes: SM_ static mesh, M_ material, T_ texture.
+        static func unreal(_ name: String) -> Names {
+            Names(mesh: "SM_" + name, material: "M_" + name, texturePrefix: "T_" + name)
+        }
+    }
+
     static func data(for mesh: MeshData, name: String = "Model", generator: String = "L23D") throws -> Data {
+        try data(for: mesh, names: Names(mesh: name), packOcclusion: false, generator: generator)
+    }
+
+    /// - Parameter packOcclusion: put occlusion, roughness and metallic in one texture (saves memory).
+    static func data(for mesh: MeshData, names: Names, packOcclusion: Bool, generator: String = "L23D") throws -> Data {
         try mesh.validate()
 
         var binary = Data()
@@ -63,9 +81,11 @@ enum GLBWriter {
         // Textures
         var images: [[String: Any]] = []
         var textures: [[String: Any]] = []
-        func addTexture(_ texture: TextureData) -> Int {
+        func addTexture(_ texture: TextureData, _ kind: String) -> Int {
             let view = addView(texture.data, target: nil)
-            images.append(["bufferView": view, "mimeType": texture.mimeType])
+            var image: [String: Any] = ["bufferView": view, "mimeType": texture.mimeType]
+            if let prefix = names.texturePrefix { image["name"] = "\(prefix)_\(kind)" }
+            images.append(image)
             textures.append(["source": images.count - 1, "sampler": 0])
             return textures.count - 1
         }
@@ -77,27 +97,30 @@ enum GLBWriter {
             "roughnessFactor": material.roughnessFactor,
         ]
         if let baseColor = material.baseColor {
-            pbr["baseColorTexture"] = ["index": addTexture(baseColor)]
+            pbr["baseColorTexture"] = ["index": addTexture(baseColor, "BaseColor")]
         }
-        if let packed = packMetallicRoughness(material) {
-            pbr["metallicRoughnessTexture"] = ["index": addTexture(packed.texture)]
+        var packedIndex: Int?
+        if let packed = packMetallicRoughness(material, withOcclusion: packOcclusion) {
+            let index = addTexture(packed.texture, packOcclusion ? "ORM" : "MetallicRoughness")
+            packedIndex = index
+            pbr["metallicRoughnessTexture"] = ["index": index]
             pbr["roughnessFactor"] = 1
             pbr["metallicFactor"] = packed.metallicFactor
         }
-        var materialJSON: [String: Any] = ["name": "Material", "pbrMetallicRoughness": pbr, "doubleSided": false]
+        var materialJSON: [String: Any] = ["name": names.material, "pbrMetallicRoughness": pbr, "doubleSided": false]
         if let normal = material.normal {
-            materialJSON["normalTexture"] = ["index": addTexture(normal)]
+            materialJSON["normalTexture"] = ["index": addTexture(normal, "Normal")]
         }
         if let occlusion = material.occlusion {
-            materialJSON["occlusionTexture"] = ["index": addTexture(occlusion)]
+            materialJSON["occlusionTexture"] = ["index": (packOcclusion ? packedIndex : nil) ?? addTexture(occlusion, "Occlusion")]
         }
 
         var json: [String: Any] = [
             "asset": ["version": "2.0", "generator": generator],
             "scene": 0,
             "scenes": [["nodes": [0]]],
-            "nodes": [["mesh": 0, "name": name]],
-            "meshes": [["name": name, "primitives": [[
+            "nodes": [["mesh": 0, "name": names.mesh]],
+            "meshes": [["name": names.mesh, "primitives": [[
                 "attributes": attributes, "indices": indexAccessor, "material": 0, "mode": 4,
             ]]]],
             "materials": [materialJSON],
@@ -136,8 +159,9 @@ enum GLBWriter {
     // MARK: - Metallic / roughness packing
 
     /// glTF wants one image with roughness in G and metallic in B.
+    /// `withOcclusion` also puts the occlusion in R, which both glTF and Unreal read from there.
     /// Returns nil when there is no roughness or metallic map to pack.
-    static func packMetallicRoughness(_ material: MaterialData) -> (texture: TextureData, metallicFactor: Float)? {
+    static func packMetallicRoughness(_ material: MaterialData, withOcclusion: Bool = false) -> (texture: TextureData, metallicFactor: Float)? {
         guard material.roughness != nil || material.metallic != nil else { return nil }
         let roughnessImage = material.roughness?.cgImage()
         let metallicImage = material.metallic?.cgImage()
@@ -147,11 +171,12 @@ enum GLBWriter {
 
         let roughness = roughnessImage.flatMap { grayPixels($0, width: width, height: height) }
         let metallic = metallicImage.flatMap { grayPixels($0, width: width, height: height) }
+        let occlusion = withOcclusion ? material.occlusion?.cgImage().flatMap { grayPixels($0, width: width, height: height) } : nil
         let roughnessFallback = UInt8(clamping: Int((material.roughnessFactor * 255).rounded()))
 
         var rgba = [UInt8](repeating: 255, count: width * height * 4)
         for i in 0..<(width * height) {
-            rgba[i * 4 + 0] = 255
+            rgba[i * 4 + 0] = occlusion?[i] ?? 255
             rgba[i * 4 + 1] = roughness?[i] ?? roughnessFallback
             rgba[i * 4 + 2] = metallic?[i] ?? 255
             rgba[i * 4 + 3] = 255
